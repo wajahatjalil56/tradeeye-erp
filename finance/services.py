@@ -61,6 +61,9 @@ def post(user, tenant, intent_id):
     rows = entries.validated_data
     validate_entries(tenant, intent.entity_id, rows)
 
+    from .subledger import validate_post
+
+    validate_post(intent, rows)
     journal = Journal.objects.create(
         tenant=tenant, entity_id=intent.entity_id, intent=intent, checker=user
     )

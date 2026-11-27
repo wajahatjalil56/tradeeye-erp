@@ -78,3 +78,55 @@ class Line(models.Model):
                 name="fin_line_one_side",
             ),
         ]
+
+
+class PartyAccount(Scoped):
+    class Side(models.TextChoices):
+        AR = "AR", "Accounts receivable"
+        AP = "AP", "Accounts payable"
+
+    side = models.CharField(max_length=2, choices=Side.choices)
+    party_id = models.PositiveBigIntegerField()
+    control = models.ForeignKey(Account, on_delete=models.PROTECT)
+    credit_limit = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "entity", "side", "party_id"], name="fin_party_unique"),
+            models.CheckConstraint(condition=Q(credit_limit__gte=0), name="fin_limit_nonnegative"),
+        ]
+
+
+class OpenItem(Scoped):
+    party = models.ForeignKey(PartyAccount, on_delete=models.PROTECT)
+    intent = models.OneToOneField(Intent, on_delete=models.PROTECT)
+    document_no = models.CharField(max_length=80)
+    due = models.DateField()
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["party", "document_no"], name="fin_doc_unique"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="fin_item_positive"),
+        ]
+
+
+class Settlement(Scoped):
+    party = models.ForeignKey(PartyAccount, on_delete=models.PROTECT)
+    intent = models.OneToOneField(Intent, on_delete=models.PROTECT)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(amount__gt=0), name="fin_settle_positive")]
+
+
+class Allocation(models.Model):
+    settlement = models.ForeignKey(Settlement, on_delete=models.PROTECT, related_name="allocations")
+    item = models.ForeignKey(OpenItem, on_delete=models.PROTECT)
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["settlement", "item"], name="fin_alloc_unique"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="fin_alloc_positive"),
+        ]

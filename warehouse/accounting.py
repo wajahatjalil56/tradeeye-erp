@@ -7,7 +7,7 @@ from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 from rest_framework.generics import get_object_or_404
 
-from finance.models import Account, Intent, Period
+from finance.models import Account, Intent, PartyAccount, Period
 from finance.services import post
 from inventory.models import StockBalance, StockMovement
 from inventory.services import ReferenceConflict, lock_opening_valuation
@@ -38,9 +38,11 @@ def configure(operation, accounts, price_tolerance):
         raise ValidationError("Supply distinct inventory, grni, ap, cogs, variance and opening accounts.")
     selected = Account.objects.filter(
         tenant=operation.tenant, entity_id=operation.entity_id, pk__in=accounts.values()
-    ).in_bulk()
+    ).select_for_update(no_key=True).order_by("pk").in_bulk()
     if any(selected.get(pk) is None or selected[pk].kind != ACCOUNT_KINDS[key] for key, pk in accounts.items()):
         raise ValidationError("Accounts must match the legal entity and configured account kinds.")
+    if PartyAccount.objects.filter(control_id__in=selected).exists():
+        raise ValidationError("Warehouse accounts must be separate from manual subledger control accounts.")
     settings = ValuationSettings.objects.create(
         operation=operation, entity_id=operation.entity_id, accounts=accounts, price_tolerance=price_tolerance
     )

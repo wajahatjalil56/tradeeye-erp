@@ -36,14 +36,21 @@ def require_ledger_guards():
             raise ValidationError("Ledger guards not installed")
 
 
+def require_hr_reversible(intent_id):
+    from hr.models import BankBatch, Payroll
+
+    if Payroll.objects.filter(intent_id=intent_id).exists() or BankBatch.objects.filter(intent_id=intent_id).exists():
+        raise ValidationError("Payroll reversal requires a coordinated workflow")
+
+
 @transaction.atomic
-def post(user, tenant, intent_id, *, payroll_run_id=None):
+def post(user, tenant, intent_id, *, payroll_run_id=None, bank_batch_id=None):
     require(user, tenant, "post")
     require_ledger_guards()
     intent = Intent.objects.select_for_update().filter(tenant=tenant, pk=intent_id).first()
     if intent is None:
         raise ValidationError("Unknown intent")
-    from hr.models import Payroll
+    from hr.models import BankBatch, Payroll
 
     payroll = Payroll.objects.filter(intent=intent).first()
     if payroll and (
@@ -51,8 +58,15 @@ def post(user, tenant, intent_id, *, payroll_run_id=None):
         or not authorize(user, tenant, "hr", "payroll_release")
     ):
         raise PermissionDenied("Payroll must be posted through payroll release")
-    if intent.reversal_of_id and Payroll.objects.filter(intent_id=intent.reversal_of.intent_id).exists():
-        raise ValidationError("Payroll reversal requires a coordinated workflow")
+    bank = BankBatch.objects.select_related("run").filter(intent=intent).first()
+    if bank and (
+        bank.pk != bank_batch_id or bank.run.tenant_id != tenant.pk or bank.run.entity_id != intent.entity_id
+        or not authorize(user, tenant, "hr", "bank_settle") or bank.controller_id is None
+        or user.pk in {bank.controller_id, intent.maker_id}
+    ):
+        raise PermissionDenied("Reviewed bank settlement requires an independent signatory")
+    if intent.reversal_of_id:
+        require_hr_reversible(intent.reversal_of.intent_id)
     if intent.maker_id == user.pk:
         raise PermissionDenied("Independent checker required")
 

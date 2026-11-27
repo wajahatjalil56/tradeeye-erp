@@ -86,3 +86,34 @@ class Payslip(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["run", "employee"], name="hr_slip_employee"),
         ]
+
+
+class HRRecord(models.Model):
+    tenant = models.ForeignKey("identity.Tenant", on_delete=models.PROTECT)
+    entity = models.ForeignKey("identity.LegalEntity", on_delete=models.PROTECT)
+    employee = models.ForeignKey(Employee, null=True, on_delete=models.PROTECT)
+    kind = models.CharField(max_length=32)
+    key = models.CharField(max_length=100)
+    day = models.DateField()
+    payload = models.JSONField()
+    maker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    checker = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "entity", "kind", "key"], name="hr6b_record_key"),
+        ]
+
+
+class BankBatch(models.Model):
+    run = models.OneToOneField(Payroll, on_delete=models.PROTECT)
+    intent = models.OneToOneField("finance.Intent", on_delete=models.PROTECT)
+    journal = models.OneToOneField("finance.Journal", null=True, on_delete=models.PROTECT)
+    bank = models.ForeignKey("finance.Account", on_delete=models.PROTECT)
+    reference = models.CharField(max_length=100)
+    controller = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["bank", "reference"], name="hr6b_bank_ref"),
+        ]

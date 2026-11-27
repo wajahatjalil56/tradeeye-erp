@@ -58,8 +58,6 @@ An accepted lot uses the existing batch when its product, entity and lot code ma
 
 Creation returns HTTP 201 with `id` and `reference`. An identical retry returns the same identifiers with HTTP 200. Reusing an order or GRN reference with a different payload returns HTTP 409. A repeated inspection returns the original identifiers and a changed split returns HTTP 409. A posting retry returns the posted GRN and existing movement IDs.
 
-## Pending for future increments
+## Subsequent increments
 
-- First-expired, first-out (FEFO) picking
-- Supplier invoices
-- Finance inventory valuation
+[FEFO picking and dispatch](fefo-dispatch-increment-3.md) covers the stock issue workflow. Supplier invoices and finance inventory valuation are pending.

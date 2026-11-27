@@ -115,7 +115,7 @@ def allocate(order, warehouse, location, requests, *, lock=False):
         batch__product__tenant_id=order.tenant_id, batch__product__active=True,
         batch__product__is_active=True, batch__product__deleted_at__isnull=True,
         quantity__gt=F("held_quantity"), location__warehouse_id=warehouse, location__tenant_id=order.tenant_id,
-        location__is_active=True, location__deleted_at__isnull=True,
+        location__is_active=True, location__deleted_at__isnull=True, location__warehouse_control__isnull=True,
     ).filter(Q(batch__expiry_date__gte=today) | Q(batch__expiry_date__isnull=True))
     if location is not None:
         balances = balances.filter(location_id=location)

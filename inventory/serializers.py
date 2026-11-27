@@ -192,7 +192,9 @@ class LocationAvailabilitySerializer(LocationBalanceSerializer):
     on_hand_quantity = serializers.DecimalField(
         source="quantity", max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES
     )
-    available_quantity = serializers.DecimalField(max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES)
+    available_quantity = serializers.DecimalField(
+        source="dispatchable_quantity", max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES
+    )
 
     class Meta(LocationBalanceSerializer.Meta):
         fields = [

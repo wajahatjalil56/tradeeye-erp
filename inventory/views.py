@@ -1,5 +1,5 @@
 from django.db import IntegrityError
-from django.db.models import F, Prefetch, Sum
+from django.db.models import Case, F, Prefetch, Sum, Value, When
 from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
@@ -126,8 +126,17 @@ class WarehouseBalanceView(LocationBalanceView):
 class LocationAvailabilityView(LocationBalanceView):
     serializer_class = LocationAvailabilitySerializer
 
+    def get_queryset(self):
+        return super().get_queryset().annotate(
+            dispatchable_quantity=Case(
+                When(location__warehouse_control__isnull=False, then=Value(0)),
+                default=F("quantity") - F("held_quantity"),
+                output_field=StockBalance._meta.get_field("quantity"),
+            )
+        )
 
-class WarehouseAvailabilityView(LocationBalanceView):
+
+class WarehouseAvailabilityView(LocationAvailabilityView):
     serializer_class = WarehouseAvailabilitySerializer
 
     def get_queryset(self):
@@ -137,8 +146,10 @@ class WarehouseAvailabilityView(LocationBalanceView):
                 "batch", entity=F("batch__entity_id"), product=F("batch__product_id"),
                 warehouse=F("location__warehouse_id"),
             )
-            .annotate(on_hand_quantity=Sum("quantity"), held_quantity=Sum("held_quantity"))
-            .annotate(available_quantity=F("on_hand_quantity") - F("held_quantity"))
+            .annotate(
+                on_hand_quantity=Sum("quantity"), held_quantity=Sum("held_quantity"),
+                available_quantity=Sum("dispatchable_quantity"),
+            )
             .order_by("entity", "warehouse", "product", "batch")
         )
 

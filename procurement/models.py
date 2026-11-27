@@ -9,6 +9,7 @@ class PurchaseOrder(models.Model):
     class Status(models.TextChoices):
         DRAFT = "draft", "Draft"
         APPROVED = "approved", "Approved"
+        CLOSED = "closed", "Closed"
         CANCELLED = "cancelled", "Cancelled"
 
     tenant = models.ForeignKey("identity.Tenant", on_delete=models.PROTECT)
@@ -31,6 +32,7 @@ class PurchaseOrderLine(models.Model):
     order = models.ForeignKey(PurchaseOrder, related_name="lines", on_delete=models.PROTECT)
     product = models.ForeignKey("masterdata.Product", on_delete=models.PROTECT)
     ordered_quantity = models.DecimalField(max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES)
+    unit_cost = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
     received_quantity = models.DecimalField(
         max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES, default=0
     )
@@ -44,12 +46,15 @@ class PurchaseOrderLine(models.Model):
 
     @property
     def available_to_receive(self):
+        if self.order.status == PurchaseOrder.Status.CLOSED:
+            return 0
         return self.outstanding_quantity - self.reserved_quantity
 
     class Meta:
         ordering = ["pk"]
         constraints = [
             models.UniqueConstraint(fields=["order", "product"], name="proc_order_product"),
+            models.CheckConstraint(condition=Q(unit_cost__gt=0) | Q(unit_cost__isnull=True), name="proc_positive_cost"),
             models.CheckConstraint(
                 condition=Q(ordered_quantity__gt=0, received_quantity__gte=0, reserved_quantity__gte=0)
                 & Q(ordered_quantity__gte=F("received_quantity") + F("reserved_quantity")),

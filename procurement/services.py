@@ -57,7 +57,9 @@ def validate_products(tenant, lines):
 
 def save_order_lines(order, lines):
     PurchaseOrderLine.objects.bulk_create([
-        PurchaseOrderLine(order=order, product_id=line["product"], ordered_quantity=line["quantity"])
+        PurchaseOrderLine(
+            order=order, product_id=line["product"], ordered_quantity=line["quantity"], unit_cost=line.get("unit_cost")
+        )
         for line in lines
     ])
 
@@ -120,6 +122,10 @@ def approve_order(user, tenant, order_id):
         return order
     if order.status != PurchaseOrder.Status.DRAFT:
         raise ValidationError("Only a draft order can be approved.")
+    if order.created_by_id == user.pk and Warehouse.objects.filter(
+        pk=order.warehouse_id, receiving_policy__isnull=False
+    ).exists():
+        raise PermissionDenied("An independent approver is required at this warehouse.")
     order.status = PurchaseOrder.Status.APPROVED
     order.save(update_fields=["status"])
     audit(user, tenant, "order.approve", order)
@@ -132,6 +138,8 @@ def cancel_order(user, tenant, order_id):
     order = lock_order(tenant, order_id)
     if order.status == PurchaseOrder.Status.CANCELLED:
         return order
+    if order.status == PurchaseOrder.Status.CLOSED:
+        raise ValidationError("A closed order cannot be cancelled.")
     if order.receipts.exists():
         raise ValidationError("An order with goods receipts cannot be cancelled.")
     order.status = PurchaseOrder.Status.CANCELLED
@@ -206,6 +214,11 @@ def inspect_goods(user, tenant, receipt_id, lines):
         if original != splits:
             raise RequestConflict("This GRN already has a different inspection.")
         return receipt
+
+    if receipt.created_by_id == user.pk and Warehouse.objects.filter(
+        pk=receipt.order.warehouse_id, receiving_policy__isnull=False
+    ).exists():
+        raise PermissionDenied("An independent inspector is required at this warehouse.")
 
     if splits.keys() != {line.pk for line in receipt_lines}:
         raise ValidationError({"lines": "Provide accepted and rejected quantities for every GRN line."})

@@ -1,4 +1,4 @@
-from django.db import transaction
+from django.db import connection, transaction
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
 
@@ -28,6 +28,13 @@ def check_retry(movement, payload):
 
 def locked_balances():
     return StockBalance.objects.select_for_update(of=("self",))
+
+
+def lock_opening_valuation(product_id, *, exclusive=False):
+    # Movements share this lock. An opening snapshot alone takes it exclusively.
+    function = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT {function}(hashtextextended(%s, 0))", [f"warehouse-opening:{product_id}"])
 
 
 def audit_hold(user, hold, action, reason):
@@ -60,6 +67,7 @@ def hold_stock(user, tenant, reference, entity, warehouse, location, batch, quan
         batch_id=batch, batch__entity_id=entity, batch__product__active=True,
         batch__product__is_active=True, batch__product__deleted_at__isnull=True,
         location_id=location, location__is_active=True, location__deleted_at__isnull=True,
+        location__warehouse_control__isnull=True,
         location__warehouse_id=warehouse, location__warehouse__active=True,
         location__warehouse__is_active=True, location__warehouse__deleted_at__isnull=True,
     ).first()
@@ -100,7 +108,7 @@ def release_stock(user, tenant, hold_id, reason):
 
 
 @transaction.atomic
-def post_movement(user, tenant, reference, kind, entity, batch, quantity, source=None, destination=None):
+def post_movement(user, tenant, reference, kind, entity, batch, quantity, source=None, destination=None, *, controlled=False):
     require(user, tenant, "post")
     payload = {
         "kind": kind, "entity_id": entity, "batch_id": batch, "quantity": quantity,
@@ -110,11 +118,13 @@ def post_movement(user, tenant, reference, kind, entity, batch, quantity, source
     if existing is not None:
         return check_retry(existing, payload)
 
-    if not Batch.objects.filter(
+    product_id = Batch.objects.filter(
         pk=batch, entity_id=entity, entity__tenant=tenant, product__tenant=tenant,
         product__active=True, product__is_active=True, product__deleted_at__isnull=True,
-    ).exists():
+    ).values_list("product_id", flat=True).first()
+    if product_id is None:
         raise ValidationError({"batch": "Batch must belong to the legal entity and have an active product."})
+    lock_opening_valuation(product_id)
 
     location_ids = {location for location in (source, destination) if location is not None}
     locations = Location.objects.filter(
@@ -122,8 +132,10 @@ def post_movement(user, tenant, reference, kind, entity, batch, quantity, source
         warehouse__tenant=tenant, warehouse__active=True, warehouse__is_active=True,
         warehouse__deleted_at__isnull=True, warehouse__inventory_assignment__entity_id=entity,
     )
+    if not controlled:
+        locations = locations.filter(warehouse_control__isnull=True)
     if locations.count() != len(location_ids):
-        raise ValidationError({"locations": "Locations must be active and assigned to this legal entity."})
+        raise ValidationError({"locations": "Locations must be active, assigned to this legal entity and eligible for this movement."})
 
     movement, created = StockMovement.objects.get_or_create(
         tenant=tenant, reference=reference, defaults={**payload, "posted_by": user}

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>{{ title }} {{ record }} | TradeEye ERP</title>
+  <style>
+    body { font: 15px system-ui, sans-serif; max-width: 860px; margin: 2rem auto; color: #17212a; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border-bottom: 1px solid #cbd5dd; padding: .5rem; text-align: left; vertical-align: top; }
+    th { width: 12rem; }
+    pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    @media print { body { margin: 0; } tr { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+  <h1>{{ title }} {{ record }}</h1>
+  <table>
+    {% for label, value in fields %}
+    <tr><th scope="row">{{ label }}</th><td><pre>{{ value }}</pre></td></tr>
+    {% endfor %}
+  </table>
+</body>
+</html>

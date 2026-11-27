@@ -33,6 +33,9 @@ class LinesInputSerializer(InputSerializer):
 class OrderLineInputSerializer(InputSerializer):
     product = identifier()
     quantity = quantity(min_value=MIN_QUANTITY)
+    unit_cost = serializers.DecimalField(
+        max_digits=18, decimal_places=4, min_value=MIN_QUANTITY, required=False, allow_null=True
+    )
 
 
 class OrderLinesSerializer(LinesInputSerializer):
@@ -86,7 +89,7 @@ class OrderLineSerializer(serializers.ModelSerializer):
         model = PurchaseOrderLine
         fields = [
             "id", "product", "ordered_quantity", "received_quantity", "reserved_quantity",
-            "outstanding_quantity", "available_to_receive",
+            "outstanding_quantity", "available_to_receive", "unit_cost",
         ]
         read_only_fields = fields
 

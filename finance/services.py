@@ -37,12 +37,22 @@ def require_ledger_guards():
 
 
 @transaction.atomic
-def post(user, tenant, intent_id):
+def post(user, tenant, intent_id, *, payroll_run_id=None):
     require(user, tenant, "post")
     require_ledger_guards()
     intent = Intent.objects.select_for_update().filter(tenant=tenant, pk=intent_id).first()
     if intent is None:
         raise ValidationError("Unknown intent")
+    from hr.models import Payroll
+
+    payroll = Payroll.objects.filter(intent=intent).first()
+    if payroll and (
+        payroll.pk != payroll_run_id or payroll.tenant_id != tenant.pk or payroll.entity_id != intent.entity_id
+        or not authorize(user, tenant, "hr", "payroll_release")
+    ):
+        raise PermissionDenied("Payroll must be posted through payroll release")
+    if intent.reversal_of_id and Payroll.objects.filter(intent_id=intent.reversal_of.intent_id).exists():
+        raise ValidationError("Payroll reversal requires a coordinated workflow")
     if intent.maker_id == user.pk:
         raise PermissionDenied("Independent checker required")
 

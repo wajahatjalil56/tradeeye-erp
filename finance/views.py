@@ -7,6 +7,8 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 
+from hr.models import Payroll
+
 from .models import Account, Intent, Journal, Line, Period
 from .serializers import (
     AccountSerializer,
@@ -80,6 +82,9 @@ class Intents(ConfiguredRecordView):
     serializer_class = IntentSerializer
     create_permission = "draft"
 
+    def get_queryset(self):
+        return super().get_queryset().filter(payroll__isnull=True)
+
     def create_fields(self):
         return {"maker": self.request.user}
 
@@ -99,6 +104,8 @@ class Journals(mixins.ListModelMixin, mixins.RetrieveModelMixin, FinanceView):
     def reverse(self, request, pk=None):
         require(request.user, request.tenant, "draft")
         original = self.get_object()
+        if Payroll.objects.filter(intent_id=original.intent_id).exists():
+            raise ValidationError("Payroll reversal requires a coordinated workflow")
         reject_subledger_reversal(original)
         serializer = ReversalSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

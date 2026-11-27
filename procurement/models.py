@@ -33,6 +33,15 @@ class PurchaseOrderLine(models.Model):
     product = models.ForeignKey("masterdata.Product", on_delete=models.PROTECT)
     ordered_quantity = models.DecimalField(max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES)
     unit_cost = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True)
+    input_uom = models.CharField(max_length=6, default="base")
+    input_quantity = models.DecimalField(max_digits=18, decimal_places=3, null=True)
+    units_per_carton_snapshot = models.PositiveIntegerField(default=1)
+
+    @property
+    def base_unit_cost(self):
+        if self.unit_cost is None:
+            return None
+        return self.unit_cost / (self.units_per_carton_snapshot if self.input_uom == "carton" else 1)
     received_quantity = models.DecimalField(
         max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES, default=0
     )
@@ -91,6 +100,8 @@ class GoodsReceiptLine(models.Model):
     lot_code = models.CharField(max_length=64)
     expiry_date = models.DateField(null=True, blank=True)
     received_quantity = models.DecimalField(max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES)
+    input_uom = models.CharField(max_length=6, default="base")
+    input_quantity = models.DecimalField(max_digits=18, decimal_places=3, null=True)
     accepted_quantity = models.DecimalField(
         max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES, null=True, blank=True
     )

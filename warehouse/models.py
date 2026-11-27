@@ -29,6 +29,7 @@ class Operation(models.Model):
     payload = models.JSONField()
     result = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
+    warehouses = models.ManyToManyField("masterdata.Warehouse", blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["tenant", "reference"], name="wh_operation_ref")]
@@ -99,6 +100,8 @@ class Packing(models.Model):
     driver_reference = models.CharField(max_length=100, blank=True)
     vehicle_reference = models.CharField(max_length=100, blank=True)
     promised_date = models.DateField(null=True, blank=True)
+    driver = models.ForeignKey("CarrierResource", on_delete=models.PROTECT, null=True, related_name="+")
+    vehicle = models.ForeignKey("CarrierResource", on_delete=models.PROTECT, null=True, related_name="+")
 
 
 class DeliveryShipment(models.Model):
@@ -183,3 +186,48 @@ class SupplierBillLine(models.Model):
             models.UniqueConstraint(fields=["bill", "grn_line"], name="wh_supplier_bill_grn_line"),
             models.CheckConstraint(condition=Q(quantity__gt=0, unit_price__gt=0), name="wh_bill_positive"),
         ]
+
+
+class SupplierPayment(models.Model):
+    operation = models.OneToOneField(Operation, on_delete=models.PROTECT)
+    entity = models.ForeignKey("identity.LegalEntity", on_delete=models.PROTECT)
+    supplier = models.ForeignKey("masterdata.Supplier", on_delete=models.PROTECT)
+    external_reference = models.CharField(max_length=100)
+    payment_date = models.DateField()
+    bank_account = models.ForeignKey("finance.Account", on_delete=models.PROTECT)
+    treasury_approval = models.OneToOneField(Operation, on_delete=models.PROTECT, null=True, related_name="+")
+    journal = models.OneToOneField("finance.Journal", on_delete=models.PROTECT, null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["entity", "external_reference"], name="wh_ap_payment_ref"),
+        ]
+
+
+class PaymentAllocation(models.Model):
+    payment = models.ForeignKey(SupplierPayment, on_delete=models.PROTECT, related_name="allocations")
+    bill = models.ForeignKey(SupplierBill, on_delete=models.PROTECT, related_name="payment_allocations")
+    amount = models.DecimalField(max_digits=18, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["payment", "bill"], name="wh_ap_payment_bill"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="wh_ap_payment_positive"),
+        ]
+
+
+class WarehouseScope(models.Model):
+    membership = models.OneToOneField("identity.Membership", on_delete=models.CASCADE)
+    warehouses = models.ManyToManyField("masterdata.Warehouse", blank=True)
+
+
+class CarrierResource(models.Model):
+    tenant = models.ForeignKey("identity.Tenant", on_delete=models.PROTECT)
+    entity = models.ForeignKey("identity.LegalEntity", on_delete=models.PROTECT)
+    kind = models.CharField(max_length=7, choices=(("driver", "Driver"), ("vehicle", "Vehicle")))
+    code = models.CharField(max_length=64)
+    name = models.CharField(max_length=150)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["entity", "kind", "code"], name="wh_carrier_code")]

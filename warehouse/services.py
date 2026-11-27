@@ -14,6 +14,7 @@ from masterdata.models import Location, Warehouse
 from procurement.models import GoodsReceipt, GoodsReceiptLine, PurchaseOrder
 
 from .models import AdjustmentPosting, ControlBin, CountSession, Operation, QuarantineCase, ReceivingPolicy, TransitShipment
+from .scope import entity_warehouses, require_warehouses, restrict_operations
 
 
 def require(user, tenant, action):
@@ -32,9 +33,14 @@ def execute(user, tenant, command_kind, permission, command, reference, entity, 
         defaults={"kind": command_kind, "entity_id": entity, "actor": user, "payload": canonical},
     )
     if not created:
+        if not restrict_operations(Operation.objects.filter(pk=operation.pk), user, tenant).exists():
+            raise PermissionDenied("Warehouse access is required for this operation.")
         if (operation.kind, operation.entity_id, operation.payload) != (command_kind, entity, canonical):
             raise ReferenceConflict("Reference already used by a different warehouse operation.")
         return operation, False
+    warehouses = command_warehouses(operation, command_kind, payload)
+    require_warehouses(user, tenant, *warehouses)
+    operation.warehouses.add(*warehouses)
     operation.result = command(operation, **payload)
     operation.save(update_fields=["result"])
     AuditEvent.objects.create(
@@ -42,6 +48,59 @@ def execute(user, tenant, command_kind, permission, command, reference, entity, 
         details={"reference": str(reference), "entity": entity, **operation.result},
     )
     return operation, True
+
+
+def command_warehouses(operation, kind, payload):
+    from fulfillment.models import Pick
+    from inventory.models import StockMovement
+
+    from .models import DeliveryLine, DeliveryShipment, Packing
+
+    tenant = operation.tenant
+    entity = operation.entity_id
+    warehouses = set(Location.objects.filter(
+        tenant=tenant, pk__in=[payload[key] for key in ("source", "destination", "location", "transit") if payload.get(key)],
+    ).values_list("warehouse_id", flat=True))
+
+    scopes = {
+        "close-order": (PurchaseOrder.objects.filter(tenant=tenant, entity_id=entity), "order", ["warehouse_id"]),
+        "retain-rejected": (GoodsReceiptLine.objects.filter(receipt__tenant=tenant, receipt__order__entity_id=entity),
+                            "grn_line", ["receipt__order__warehouse_id"]),
+        "quarantine-disposition": (QuarantineCase.objects.filter(operation__tenant=tenant, operation__entity_id=entity),
+                                  "case", ["receipt__destination__warehouse_id"]),
+        "transit-receive": (TransitShipment.objects.filter(operation__tenant=tenant, operation__entity_id=entity),
+                            "shipment", ["dispatch__source__warehouse_id", "destination__warehouse_id"]),
+        "count-record": (CountSession.objects.filter(operation__tenant=tenant, operation__entity_id=entity),
+                         "count", ["location__warehouse_id"]),
+        "pack": (Pick.objects.filter(tenant=tenant, order__entity_id=entity), "pick", ["warehouse_id"]),
+        "ship": (Packing.objects.filter(operation__tenant=tenant, operation__entity_id=entity), "packing", ["pick__warehouse_id"]),
+        "delivery": (DeliveryShipment.objects.filter(operation__tenant=tenant, operation__entity_id=entity),
+                     "shipment", ["packing__pick__warehouse_id"]),
+        "inspect-return": (DeliveryLine.objects.filter(shipment__operation__tenant=tenant, shipment__operation__entity_id=entity),
+                           "delivery_line", ["shipment__packing__pick__warehouse_id"]),
+        "value-movement": (StockMovement.objects.filter(tenant=tenant, entity_id=entity),
+                           "movement", ["source__warehouse_id", "destination__warehouse_id"]),
+    }
+    aliases = {"transit-discrepancy": "transit-receive", "count-approve": "count-record", "count-post": "count-record"}
+    if kind in {"control-bin", "receiving-policy"}:
+        warehouses.add(payload["warehouse"])
+    elif kind == "adjust-post":
+        draft = Operation.objects.filter(pk=payload["draft"], tenant=tenant, entity_id=entity, kind="adjust-draft").first()
+        if draft is not None:
+            warehouses.update(draft.warehouses.values_list("pk", flat=True))
+            if not warehouses:
+                warehouses.update(Location.objects.filter(
+                    pk=draft.payload["location"], tenant=tenant
+                ).values_list("warehouse_id", flat=True))
+    elif item := scopes.get(aliases.get(kind, kind)):
+        query, key, fields = item
+        matching = query.filter(pk=payload[key]).values_list(*fields).first()
+        if matching:
+            warehouses.update(filter(None, matching))
+    elif kind in {"valuation-config", "opening-draft", "opening-post", "bill-draft", "bill-match",
+                  "payment-draft", "payment-approve", "payment-post", "carrier-resource"}:
+        warehouses.update(entity_warehouses(tenant, entity))
+    return warehouses
 
 
 def locations(operation):

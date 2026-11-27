@@ -33,6 +33,7 @@ class LinesInputSerializer(InputSerializer):
 class OrderLineInputSerializer(InputSerializer):
     product = identifier()
     quantity = quantity(min_value=MIN_QUANTITY)
+    uom = serializers.ChoiceField(choices=("base", "carton"), required=False)
     unit_cost = serializers.DecimalField(
         max_digits=18, decimal_places=4, min_value=MIN_QUANTITY, required=False, allow_null=True
     )
@@ -55,6 +56,7 @@ class ReceiptLineInputSerializer(InputSerializer):
     lot_code = serializers.CharField(max_length=64)
     expiry_date = serializers.DateField(default=None, allow_null=True)
     received_quantity = quantity(min_value=MIN_QUANTITY)
+    uom = serializers.ChoiceField(choices=("base", "carton"), required=False)
 
 
 class ReceiptInputSerializer(LinesInputSerializer):
@@ -89,7 +91,8 @@ class OrderLineSerializer(serializers.ModelSerializer):
         model = PurchaseOrderLine
         fields = [
             "id", "product", "ordered_quantity", "received_quantity", "reserved_quantity",
-            "outstanding_quantity", "available_to_receive", "unit_cost",
+            "outstanding_quantity", "available_to_receive", "unit_cost", "input_uom",
+            "input_quantity", "units_per_carton_snapshot",
         ]
         read_only_fields = fields
 
@@ -112,7 +115,7 @@ class ReceiptLineSerializer(serializers.ModelSerializer):
         model = GoodsReceiptLine
         fields = [
             "id", "order_line", "product", "lot_code", "expiry_date", "received_quantity",
-            "accepted_quantity", "rejected_quantity", "stock_movement",
+            "accepted_quantity", "rejected_quantity", "stock_movement", "input_uom", "input_quantity",
         ]
         read_only_fields = fields
 

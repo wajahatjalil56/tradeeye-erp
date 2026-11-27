@@ -106,7 +106,7 @@ def value_movement(operation, movement, unit_cost=None, evidence=""):
     if owned_increase and not supplier_excluded:
         receipt_line = GoodsReceiptLine.objects.filter(stock_movement=stock).select_related("order_line").first()
         if receipt_line:
-            unit_cost = receipt_line.order_line.unit_cost
+            unit_cost = receipt_line.order_line.base_unit_cost
             offset = accounts["grni"]
         elif linked and linked.kind == "inspect-return":
             from .models import DeliveryLine
@@ -181,7 +181,7 @@ def match_bill(operation, bill, exception_reason=""):
     accrual = invoice = Decimal("0.00")
     for line in bill.lines.select_related("grn_line__order_line").order_by("grn_line_id"):
         grn = line.grn_line
-        cost = grn.order_line.unit_cost
+        cost = grn.order_line.base_unit_cost
         if cost is None or not ValuedMovement.objects.filter(movement_id=grn.stock_movement_id).exists():
             raise ValidationError("Value the accepted GRN at its PO price before matching.")
         billed = SupplierBillLine.objects.filter(grn_line=grn, bill__journal__isnull=False).aggregate(

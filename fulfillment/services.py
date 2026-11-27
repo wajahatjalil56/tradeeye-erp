@@ -17,6 +17,7 @@ from inventory.models import StockBalance
 from inventory.services import locked_balances, post_movement, require as require_inventory
 from masterdata.models import Location, Warehouse
 from sales.models import Order
+from warehouse.scope import allowed_warehouses, require_warehouses
 
 from .models import Dispatch, DispatchAllocation, Pick, PickLine
 
@@ -54,6 +55,13 @@ def retry(record, request_hash):
 
 def scoped_orders(tenant):
     return Order.objects.filter(tenant=tenant, entity__tenant=tenant)
+
+
+def require_order_access(user, tenant, order):
+    # Fulfillment totals span every warehouse that has picked this order.
+    if allowed_warehouses(user, tenant) is not None:
+        warehouses = Pick.objects.filter(order=order, tenant=tenant).values_list("warehouse_id", flat=True).distinct()
+        require_warehouses(user, tenant, *warehouses)
 
 
 def order_lines(order):
@@ -148,6 +156,7 @@ def allocate(order, warehouse, location, requests, *, lock=False):
 @transaction.atomic
 def create_pick(user, tenant, reference, order, warehouse, location=None, lines=None):
     require(user, tenant, "pick")
+    require_warehouses(user, tenant, warehouse)
     request_hash = fingerprint(lines, order=order, warehouse=warehouse, location=location)
     existing = Pick.objects.filter(tenant=tenant, reference=reference).first()
     if existing is not None:
@@ -191,9 +200,11 @@ def post_dispatch(user, tenant, pick_id, reference, lines=None):
     request_hash = fingerprint(lines, pick=int(pick_id))
     existing = Dispatch.objects.filter(tenant=tenant, reference=reference).first()
     if existing is not None:
+        require_warehouses(user, tenant, existing.pick.warehouse_id)
         return retry(existing, request_hash)
 
     pick = get_object_or_404(Pick.objects.filter(tenant=tenant), pk=pick_id)
+    require_warehouses(user, tenant, pick.warehouse_id)
     order = get_object_or_404(scoped_orders(tenant).select_for_update(of=("self",)), pk=pick.order_id)
     existing = Dispatch.objects.filter(tenant=tenant, reference=reference).first()
     if existing is not None:

@@ -5,6 +5,7 @@ from rest_framework.generics import get_object_or_404
 from identity.models import AuditEvent
 from identity.security import authorize
 from masterdata.models import Location
+from warehouse.scope import require_locations
 
 from .models import MAX_QUANTITY, Batch, LedgerEntry, StockBalance, StockHold, StockMovement, StockRelease
 
@@ -58,6 +59,7 @@ def retry_hold(hold, requested):
 @transaction.atomic
 def hold_stock(user, tenant, reference, entity, warehouse, location, batch, quantity, reason):
     require(user, tenant, "hold")
+    require_locations(user, tenant, location)
     requested = (entity, warehouse, location, batch, quantity, reason)
     existing = StockHold.for_tenant(tenant).filter(reference=reference).first()
     if existing is not None:
@@ -94,6 +96,7 @@ def hold_stock(user, tenant, reference, entity, warehouse, location, batch, quan
 def release_stock(user, tenant, hold_id, reason):
     require(user, tenant, "release")
     hold = get_object_or_404(StockHold.for_tenant(tenant), pk=hold_id)
+    require_locations(user, tenant, hold.balance.location_id)
     balance = get_object_or_404(locked_balances().for_tenant(tenant), pk=hold.balance_id)
     existing = StockRelease.objects.filter(hold=hold).first()
     if existing is not None:
@@ -110,6 +113,7 @@ def release_stock(user, tenant, hold_id, reason):
 @transaction.atomic
 def post_movement(user, tenant, reference, kind, entity, batch, quantity, source=None, destination=None, *, controlled=False):
     require(user, tenant, "post")
+    require_locations(user, tenant, source, destination)
     payload = {
         "kind": kind, "entity_id": entity, "batch_id": batch, "quantity": quantity,
         "source_id": source, "destination_id": destination,

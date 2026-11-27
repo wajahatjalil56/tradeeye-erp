@@ -1,31 +1,28 @@
 # Phase 5 warehouse closeout
 
-Baseline is `phase-5-stock-quarantine-increment-4-verified`. The workspace has no warehouse blueprint or executable Phase 4B AP/payment module. Supplier bills use the existing Finance intent/journal service as the boundary for a future AP and payments integration. The local ledger uses PKR.
+**Sign-off pending.** The local checkpoint covers Warehouse and the supplier settlement needed for matched warehouse invoices. The enterprise blueprint is available in the project files. No separate approved Phase 4B acceptance specification was available for comparison.
 
 ## Coverage checklist
 
-| Requirement | Status | Evidence and remaining scope |
+| Requirement | Status | Implementation and verification |
 | --- | --- | --- |
-| Verified Increment 4 baseline | Verified | The tagged baseline reran with 74 passing tests. |
-| Warehouse blueprint coverage | Pending | No blueprint was found in the workspace. The supplied closeout request and existing increment docs drove the implementation. A blueprint comparison needs the source document. |
-| PO, partial GRN, inspection and remainder closure | Verified | Scenario A verified 10 ordered, 6 received and 4 outstanding. Tests verify concurrent receipts, independent approvals at enrolled warehouses and closure with zero available to receive. |
-| Physical quarantine and release | Verified | Scenario A and receiving tests verified GRN-linked retention, supplier ownership, FEFO exclusion, rejected ordinary issue, quantity limits and authorized release. |
-| Quarantine supplier return and write-off | Partial | Both disposition commands post bounded issues, but neither disposition has direct end-to-end evidence. |
-| Putaway, lot, bin and expiry | Verified | Scenario A transferred 5 units to storage and preserved the lot. Stock tests cover batch, location and expiry. Inputs use base units to three decimal places. |
-| Carton and UOM conversion | Pending | The product carton-size field exists. No transaction conversion service is wired into these workflows. |
-| Inter-warehouse transit | Verified | Tests verify sender transit, partial receiving, quantity limits, separate discrepancy approval and compatibility with immediate transfers. |
-| Cycle counts and ledger variances | Verified | Tests verify expected versus counted stock, different-user approval, stale count rejection, posted ledger variance and concurrency with a direct issue. One session covers one batch/bin. |
-| Damage, expiry and general adjustments | Partial | Independent draft/post commands exist. These standalone adjustment variants lack direct posting tests. |
-| FEFO, packing, shipment and partial POD | Verified | Scenario B verifies pick through pack, dispatch and partial POD, including split quantities, retained proof reference and no second deduction. |
-| Failed/full POD and rejected-return disposal | Partial | Outcome and disposal paths are implemented. Scenario B verifies partial delivery and acceptance of the returned unit. Full/failed POD and rejected-return disposal still need direct verification. |
-| Driver and vehicle master integration | Pending | Driver and vehicle are optional reference strings. Dedicated masters were absent. |
-| Supplier invoice matching | Verified | Scenario A and tests verify posted-GRN/PO matching, duplicate numbers, concurrent overbilling prevention, retry and rollback of the bill and journal. In-tolerance variance has test evidence. |
-| Price-tolerance override | Partial | Above-tolerance matching requires a separate grant and reason. The override path still needs direct verification. |
-| Phase 4B AP integration | Pending | No executable AP/payment module was found. The minimum supplier bill credits the configured AP ledger account. Payment, settlement and AP subledger integration remain separate. |
-| Inventory costing and GL reconciliation | Verified | Tests verify evidence-backed opening and weighted average. Live scenarios reconcile inventory/GL at PKR 500.00 and PKR 100.00. Unvalued stock is reported explicitly. |
-| Access scope and audit | Partial | Cross-tenant denial, entity/warehouse assignment checks, approval roles, retry and rollback are tested. Role grants remain tenant-wide. Per-user warehouse authorization and direct mutation tests for the new audit guards remain open. |
-| Reports and printable documents | Partial | Live verification covered inventory/GL reconciliation, OTIF and receiving print. Other report filters, KPI variants and print document types still need direct verification. |
-| Local migration and verification | Verified | Two procurement and six warehouse migrations applied to local PostgreSQL. Migration plan is empty. The final Docker Compose run passed 84 tests, including the concurrent count/issue test. |
+| Verified Increment 4 and warehouse checkpoint | Verified | The Increment 4 tag established the original 74-test baseline. Recorded checkpoint 8213fbc36a7a982ba182334ca05cbbec29c467ce reran with 84 passing tests and was the starting HEAD. |
+| PO, partial GRN, inspection and remainder closure | Verified | Scenario A and procurement tests cover 10 ordered, 6 received and 4 outstanding, independent approvals at enrolled sites, concurrent receipts and remainder closure. |
+| Physical quarantine, putaway, lot, bin and expiry | Verified | Scenario A retained 1 supplier-owned unit, put away 5 accepted units and preserved the lot. Automated tests verify FEFO exclusion, release permissions and rejection of ordinary issues from quarantine. |
+| Supplier return and quarantine write-off | Verified | The final API reduced two retention cases to zero. Supplier-owned return had zero cost. Company write-off reduced inventory and GL by PKR 20.00. Duplicate retries preserved quantities and valuation. |
+| Carton and UOM conversion | Verified | Procurement accepts base or whole cartons. PO snapshots the product conversion and GRN reuses it. Tests cover 2 cartons of 6 ordered and 1 carton of 6 received, invalid fractional cartons, preserved snapshots after a master change and PKR 60.00 valuation. Legacy transactions remain in base units. |
+| Inter-warehouse transit and cycle counts | Verified | Tests cover partial receipt, discrepancy approval, quantity limits, counted versus expected variance, stale counts and concurrent count posting versus a direct issue. |
+| Standalone adjustments | Verified | Maker/checker, reason, classification and valued movement are enforced by warehouse operations. Final API damage adjustment reduced inventory and GL by PKR 20.00 and left 3 units at PKR 60.00. |
+| FEFO, packing, shipment and POD | Verified | Scenario B confirms partial delivery and accepted return. Final API also confirms full POD, zero-delivery failed POD, correct retries, permission-gated rejected-return disposal and no second stock issue. |
+| Driver and vehicle masters | Verified | Tenant/entity-scoped masters link to packing with immutable codes copied into the original reference fields. Historical strings remain readable. Final API verified master references and printed snapshots. |
+| Supplier invoice matching and price exceptions | Verified | Scenario A verified three-way matching and identical retry. Tests cover duplicate invoice numbers, concurrent overbilling, atomic journal rollback and above-tolerance denial without a separate grant and reason. |
+| Warehouse AP open items and settlement | Verified | Posted bills generate open items. Maker, Treasury reviewer and Finance signatory are distinct. Final API settled PKR 500.00 in two payments, reconciled at each step and verified approval and retry behavior. Tests cover overpayment, partial/final settlement and atomic rollback after journal creation. |
+| Broader Phase 4B acceptance | Pending | The warehouse AP workflow is verified. The enterprise blueprint also describes payment proposals, supplier statement reconciliation and amount-based signatory routing. The approved Phase 4B requirements and operational approval limits are needed to determine which of those controls are part of warehouse sign-off. |
+| Inventory costing and GL reconciliation | Verified | Tests cover evidence-backed opening and weighted average. Final API scenarios reconcile inventory and GL at PKR 500.00 and PKR 100.00. Unvalued movements are listed separately. |
+| Warehouse scope and audit | Partial | Scoped users passed allowed and denied list, detail, workflow, report, print and two-endpoint transfer tests. New operations record warehouse attribution. Pre-upgrade generic operations without attribution remain restricted to users with tenant-wide access. Historical warehouse matching needs a source of approved warehouse assignments for ambiguous operations. |
+| Reports and printable documents | Verified | API checks cover 5 print types, PO and GRN quantities, trace date filtering, near-expiry, threshold, count, transit, carrier and POD results. Stock and reports share warehouse scope. |
+| Enterprise blueprint acceptance | Partial | Blueprint §§3 and 7 and the approval matrix were compared. Warehouse physical return handling is verified. Finance credit-note integration and production approval limits need an approved policy or decision confirming whether those controls are part of this closeout. |
+| PostgreSQL migrations and final verification | Verified | Final clean PostgreSQL suite and disposable upgrade from the checkpoint schema passed. Pending migration plan was empty. |
 
 ## API and approvals
 
@@ -47,7 +44,7 @@ All URLs are under `/api/v1/warehouse/`. Use bearer authentication. Send each co
 | `count-approve`, `count-post` | count | approve_count, post_count |
 | `adjust-draft` | batch, location, quantity, direction (`receipt` or `issue`), classification (`damage`, `expiry`, `correction`), reason | adjust |
 | `adjust-post` | draft operation ID | approve_adjustment |
-| `pack` | pick, lines of product/quantity, optional route, trip, driver_reference, vehicle_reference and promised_date | pack |
+| `pack` | pick, lines of product/quantity, optional route, trip, driver, vehicle, driver_reference, vehicle_reference and promised_date | pack |
 | `ship` | packing | ship |
 | `delivery` | shipment, proof reference, lines of allocation/delivered/refused | delivery |
 | `inspect-return` | delivery_line, accepted, rejected, location, reason | inspect_return, plus disposition for rejected units |
@@ -57,6 +54,10 @@ All URLs are under `/api/v1/warehouse/`. Use bearer authentication. Send each co
 | `opening-post` | draft operation ID | value |
 | `bill-draft` | supplier, number, invoice_date, lines of grn_line/quantity/unit_price | bill_draft |
 | `bill-match` | bill, optional exception_reason | bill_match, plus price_exception outside tolerance |
+| `carrier-resource` | kind (driver or vehicle), code, name | configure_carriers |
+| `payment-draft` | supplier, external_reference, payment_date, bank_account, proof, allocations of bill/amount | payment_draft |
+| `payment-approve` | payment, reason | treasury_approve |
+| `payment-post` | payment | payment_post and finance.post |
 
 Example for `POST operations/retain-rejected/`:
 
@@ -76,7 +77,7 @@ Enable `receiving-policy` before using closeout approval controls at a warehouse
 
 ## Cost and reconciliation
 
-Configure distinct Finance accounts `inventory` (asset), `grni` and `ap` (liabilities), `cogs` and `variance` (expenses), and `opening` (equity). Enter optional `unit_cost` on PO lines in PKR per base unit before approval. An accepted GRN receipt uses that agreed price. Direct receipts and title transfers need evidence and an explicit unit cost. Guarded PO accrual journals debit inventory and credit GRNI. Approved supplier bills debit GRNI and any debit price variance, credit AP and use the configured expense account for the opposite variance direction. Price tolerance is an absolute amount per unit.
+Configure distinct Finance accounts `inventory` (asset), `grni` and `ap` (liabilities), `cogs` and `variance` (expenses), and `opening` (equity). Enter optional `unit_cost` on PO lines in PKR per selected input unit before approval. An accepted GRN receipt uses that agreed price. Direct receipts and title transfers need evidence and an explicit unit cost. Guarded PO accrual journals debit inventory and credit GRNI. Approved supplier bills debit GRNI and any debit price variance, credit AP and use the configured expense account for the opposite variance direction. Price tolerance is an absolute amount per unit.
 
 Cost pools are per legal entity and SKU. Receipt value is quantity times unit cost, rounded half up to cents. The issue cost is quantity times the current pool value divided by pool quantity, rounded half up. Transfers within an entity preserve the pool and post no GL journal. Supplier-owned quarantine is excluded. Restocked returns use the original issue allocation's unit cost. COGS applies to dispatch issues and their restocked returns. Other approved quantity changes use inventory variance. Costing does not influence FEFO selection.
 
@@ -95,8 +96,56 @@ The physical movement and the independently approved valuation are separate step
 
 Review the migration plan and take a verified PostgreSQL dump before dev migration. The migrations add receiving policy, operational and financial tables, PO price/closure fields and warehouse audit guards. They do not calculate historical costs. Use the pre-migration dump to restore a disposable dev copy if needed. For a database with posted activity, use corrective operations and Finance reversals. Reversing schema migrations that drop tables or price fields removes their history.
 
-## Local acceptance evidence
+## Warehouse access, carrier references and settlement
 
-- Scenario A used synthetic PO 2 with 10 ordered, 6 received, 5 accepted and 1 supplier-owned unit retained in quarantine. Putaway left 5 in storage. FEFO planned 5 and showed a one-unit shortfall. Matching the eligible supplier bill left 4 outstanding on the PO. The inventory subledger and GL each showed PKR 500.00, with a zero difference.
-- Scenario B verified a denied self-release and an authorized release before shipping all 6 units. Dispatch 2 recorded 5 delivered and 1 refused. Inspection restocked that unit. Available inventory ended at 1 and the inventory subledger and GL each showed PKR 100.00, with a zero difference. Billing, shipment, POD, return and return valuation retries preserved the original results.
-- The fulfillment endpoint measures posted dispatch quantities. The warehouse delivery report reconciles delivered, refused and received-back quantities. A refusal does not reopen the original sales order.
+Provision a warehouse scope with the audited management command. A scope with an empty warehouse list denies warehouse access. Existing memberships without a scope retain the role's tenant-wide access. Transfers require access to both warehouses. Entity-wide inventory valuation, AP, carrier and KPI reports require every assigned warehouse. Scoped generic operations require warehouse attribution.
+
+~~~text
+python manage.py set_warehouse_scope MEMBERSHIP_ID WAREHOUSE_ID [WAREHOUSE_ID ...] --actor USER_ID
+~~~
+
+Assign separate payment maker, Treasury reviewer and Finance signatory permissions. The maker provides a payment proof reference and an eligible entity bank asset account. Treasury records an approval reason. The Finance signatory posts the approved allocation. The journal debits AP and credits the bank asset. An allocation above the invoice's remaining balance is rejected. The commands record settlement in the ERP. Actual payment execution is handled externally.
+
+~~~json
+{"entity":1,"reference":"68719fde-fffd-4c99-b5d9-7d2d61954f81","supplier":3,"external_reference":"BANK-2026-001","payment_date":"2026-11-28","bank_account":9,"proof":"Payment confirmation reference","allocations":[{"bill":8,"amount":"200.00"}]}
+~~~
+
+Use this payload with POST operations/payment-draft/. Use GET reports/ap/?entity=1 to see invoice value, amount paid, remaining balance and status. The through filter applies an inclusive journal-date cutoff. The ap_read grant is required in addition to warehouse.read. The carrier-resources report lists the entity's driver and vehicle masters. Use their IDs when packing or supply the historical free-text reference fields.
+
+## Verification on 2026-11-28
+
+Baseline command, exit 0, 84 tests OK in 24.825 s.
+
+~~~sh
+docker compose run --rm --build api python manage.py test core identity masterdata sales finance inventory procurement fulfillment warehouse --verbosity 2
+~~~
+
+Final clean PostgreSQL command, exit 0. Django reported no system-check issues, migration drift reported No changes detected, and 89 tests passed in 28.424 s.
+
+~~~sh
+docker compose run --rm --build api sh -c "python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test core identity masterdata sales finance inventory procurement fulfillment warehouse --verbosity 2"
+~~~
+
+Focused command, exit 0, 55 tests OK in 20.019 s.
+
+~~~sh
+docker compose run --rm --build api python manage.py test warehouse inventory procurement fulfillment --verbosity 2
+~~~
+
+The isolated PostgreSQL database whverify_0a86cdcdc was initialized at the checkpoint's procurement.0003 and warehouse.0006 schema. The upgrade applied procurement.0004_goodsreceiptline_input_quantity_and_more, warehouse.0007_operation_warehouses_carrierresource_packing_driver_and_more and warehouse.0008_treasury_approval. Finance ledger guards were installed. The final migrate --check exited 0 and migrate --plan returned No planned migration operations. The development database received no migration during this verification.
+
+The rebuilt API matched 77 workspace source hashes. Warehouse commands and report endpoints were exercised over HTTP using synthetic data. Fixture setup and some source transactions used the same Django services as the API.
+
+| Scenario | Actual result |
+| --- | --- |
+| A, purchasing and receiving | 10 ordered, 6 received, 5 accepted and stored, 1 supplier-owned unit retained, 4 outstanding. Inventory and GL each PKR 500.00. |
+| A, invoice and payments | AP and GL both PKR 500.00 after matching, PKR 300.00 after a PKR 200.00 payment and PKR 0.00 after a PKR 300.00 payment. Posting before Treasury approval failed. The Treasury reviewer could not post. Identical retries returned the original result. |
+| B, delivery and accepted return | 6 dispatched, 5 delivered, 1 refused and 1 restocked. Ending available stock 1 unit. Inventory and GL each PKR 100.00. AP and GL each PKR 0.00. Identical POD and return retries returned the original result. |
+| Exceptions | Supplier return PKR 0.00, company write-off PKR -20.00 and approved damage issue PKR -20.00. Final quantity 3. Inventory and GL each PKR 60.00. |
+| Access and printing | Authorized and denied list, detail, workflow, report and print paths and a two-warehouse transfer were verified. Final API runs revoked all 26 of their temporary tokens. |
+
+All stated AP and inventory reconciliation differences were PKR 0.00. The fulfillment endpoint measures posted dispatch quantities. Warehouse delivery records delivered, refused and received-back quantities. A refusal leaves the original order's fulfillment unchanged.
+
+Verification logs, under C:\Users\DELL\AppData\Local\Temp, include tradeeye-closeout-baseline-64dca667.log, tradeeye-closeout-final-focused.log, tradeeye-closeout-final-treasury-e08faa90.log, tradeeye-closeout-upgrade-whverify_0a86cdcdc.log, tradeeye-closeout-final-upgrade-whverify_0a86cdcdc.log, tradeeye-closeout-live-reports-whverify_0a86cdcdc.log, tradeeye-closeout-final-live-retry-whverify_0a86cdcdc.log and tradeeye-closeout-final-live-b-whverify_0a86cdcdc.log.
+
+The existing PostgreSQL backup passed pg_restore --list with 631 archive entries. The previous Git bundle passed git bundle verify and git bundle list-heads. It preserved complete history, the branch tip at the recorded checkpoint and six prior verified tags. The new bundle records the follow-up branch tip and those verified tags. The Phase 5 sign-off tag remains pending for the partial and pending coverage rows above.

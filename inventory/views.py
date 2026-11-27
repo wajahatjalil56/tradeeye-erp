@@ -7,6 +7,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from masterdata.models import Location
+from warehouse.scope import allowed_warehouses, require_warehouses, restrict, restrict_movements
 
 from .models import Batch, LedgerEntry, StockBalance, StockHold, StockMovement, WarehouseAssignment
 from .serializers import (
@@ -58,7 +59,12 @@ class WarehouseView(RecordsView):
     tenant_scope = "entity__tenant"
 
     def get_queryset(self):
-        return super().get_queryset().filter(warehouse__tenant=F("entity__tenant"))
+        return restrict(super().get_queryset().filter(warehouse__tenant=F("entity__tenant")),
+                        self.request.user, self.request.tenant, "warehouse_id") if getattr(self.request, "tenant", None) else self.queryset.none()
+
+    def perform_create(self, serializer):
+        require_warehouses(self.request.user, self.request.tenant, serializer.validated_data["warehouse"].pk)
+        super().perform_create(serializer)
 
 
 class LocationView(RecordsView):
@@ -66,9 +72,15 @@ class LocationView(RecordsView):
     serializer_class = LocationSerializer
 
     def get_queryset(self):
-        return super().get_queryset().filter(
+        queryset = super().get_queryset().filter(
             warehouse__tenant=F("tenant"), warehouse__inventory_assignment__entity__tenant=F("tenant")
         )
+        tenant = getattr(self.request, "tenant", None)
+        return restrict(queryset, self.request.user, tenant, "warehouse_id") if tenant else queryset
+
+    def perform_create(self, serializer):
+        require_warehouses(self.request.user, self.request.tenant, serializer.validated_data["warehouse"].pk)
+        super().perform_create(serializer)
 
 
 class BatchView(RecordsView):
@@ -77,7 +89,23 @@ class BatchView(RecordsView):
     tenant_scope = "entity__tenant"
 
     def get_queryset(self):
-        return super().get_queryset().filter(product__tenant=F("entity__tenant"))
+        rows = super().get_queryset().filter(product__tenant=F("entity__tenant"))
+        tenant = getattr(self.request, "tenant", None)
+        allowed = allowed_warehouses(self.request.user, tenant) if tenant else None
+        if allowed is not None:
+            rows = rows.filter(stockbalance__location__warehouse_id__in=allowed).distinct()
+        return rows
+
+    def perform_create(self, serializer):
+        from masterdata.models import Warehouse
+        from rest_framework.exceptions import PermissionDenied
+
+        allowed = allowed_warehouses(self.request.user, self.request.tenant)
+        if allowed is not None and not Warehouse.objects.filter(
+            pk__in=allowed, inventory_assignment__entity=serializer.validated_data["entity"],
+        ).exists():
+            raise PermissionDenied("Warehouse access is required in this entity.")
+        super().perform_create(serializer)
 
 
 class MovementView(RecordsView):
@@ -86,6 +114,11 @@ class MovementView(RecordsView):
     )
     serializer_class = MovementSerializer
     create_permission = "post"
+
+    def get_queryset(self):
+        rows = super().get_queryset()
+        tenant = getattr(self.request, "tenant", None)
+        return restrict_movements(rows, self.request.user, tenant) if tenant else rows
 
     @extend_schema(request=MovementInputSerializer, responses={200: MovementSerializer, 201: MovementSerializer})
     def create(self, request, *args, **kwargs):
@@ -105,7 +138,7 @@ class LocationBalanceView(mixins.ListModelMixin, InventoryView):
         tenant = getattr(self.request, "tenant", None)
         if tenant is None:
             return self.queryset.none()
-        return self.queryset.for_tenant(tenant).order_by("pk")
+        return restrict(self.queryset.for_tenant(tenant), self.request.user, tenant, "location__warehouse_id").order_by("pk")
 
 
 class WarehouseBalanceView(LocationBalanceView):
@@ -164,7 +197,8 @@ class HoldView(RecordsView):
         tenant = getattr(self.request, "tenant", None)
         if tenant is None:
             return self.queryset.none()
-        return self.queryset.filter(pk__in=StockHold.for_tenant(tenant)).order_by("pk")
+        return restrict(self.queryset.filter(pk__in=StockHold.for_tenant(tenant)), self.request.user, tenant,
+                        "balance__location__warehouse_id").order_by("pk")
 
     @extend_schema(request=HoldInputSerializer, responses={200: HoldCreatedSerializer, 201: HoldCreatedSerializer})
     def create(self, request, *args, **kwargs):

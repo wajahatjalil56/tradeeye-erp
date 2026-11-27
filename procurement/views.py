@@ -3,6 +3,7 @@ from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from warehouse.scope import restrict
 
 from .models import GoodsReceipt, GoodsReceiptLine, PurchaseOrder
 from .serializers import (
@@ -44,10 +45,11 @@ class ProcurementView(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets
         tenant = getattr(self.request, "tenant", None)
         if tenant is None:
             return self.queryset.none()
-        return self.queryset.filter(tenant=tenant).order_by("pk")
+        return restrict(self.queryset.filter(tenant=tenant), self.request.user, tenant, self.warehouse_path).order_by("pk")
 
 
 class PurchaseOrderView(ProcurementView):
+    warehouse_path = "warehouse_id"
     queryset = PurchaseOrder.objects.prefetch_related("lines")
     serializer_class = PurchaseOrderSerializer
 
@@ -81,6 +83,7 @@ class PurchaseOrderView(ProcurementView):
 
 
 class GoodsReceiptView(ProcurementView):
+    warehouse_path = "order__warehouse_id"
     queryset = GoodsReceipt.objects.prefetch_related(
         Prefetch("lines", queryset=GoodsReceiptLine.objects.select_related("order_line"))
     )

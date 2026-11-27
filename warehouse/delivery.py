@@ -7,11 +7,22 @@ from rest_framework.generics import get_object_or_404
 from fulfillment.models import Dispatch, Pick
 from fulfillment.services import post_dispatch
 
-from .models import DeliveryLine, DeliveryShipment, Packing
+from .models import CarrierResource, DeliveryLine, DeliveryShipment, Packing
 from .services import location_for, move, require
 
 
-def pack(operation, pick, lines, route="", trip="", driver_reference="", vehicle_reference="", promised_date=None):
+def register_resource(operation, kind, code, name):
+    resource, created = CarrierResource.objects.get_or_create(
+        entity_id=operation.entity_id, kind=kind, code=code,
+        defaults={"tenant": operation.tenant, "name": name},
+    )
+    if not created:
+        raise ValidationError("This carrier code is already registered.")
+    return {"resource": resource.pk}
+
+
+def pack(operation, pick, lines, route="", trip="", driver_reference="", vehicle_reference="", promised_date=None,
+         driver=None, vehicle=None):
     pick = get_object_or_404(
         Pick.objects.select_for_update(of=("self",)),
         pk=pick, tenant=operation.tenant, order__entity_id=operation.entity_id,
@@ -24,9 +35,14 @@ def pack(operation, pick, lines, route="", trip="", driver_reference="", vehicle
     for line in lines:
         if line["quantity"] > requested.get(line["product"], 0):
             raise ValidationError("Packed quantity exceeds the pick quantity.")
+    resources = CarrierResource.objects.filter(tenant=operation.tenant, entity_id=operation.entity_id, active=True)
+    driver = get_object_or_404(resources, pk=driver, kind="driver") if driver else None
+    vehicle = get_object_or_404(resources, pk=vehicle, kind="vehicle") if vehicle else None
     packing = Packing.objects.create(
         pick=pick, operation=operation, lines=operation.payload["lines"], route=route, trip=trip,
-        driver_reference=driver_reference, vehicle_reference=vehicle_reference,
+        driver=driver, vehicle=vehicle,
+        driver_reference=driver.code if driver else driver_reference,
+        vehicle_reference=vehicle.code if vehicle else vehicle_reference,
         promised_date=promised_date,
     )
     return {"packing": packing.pk, "pick": pick.pk}
@@ -85,14 +101,14 @@ def inspect_return(operation, delivery_line, accepted, rejected, location, reaso
     quantity = accepted + rejected
     if not quantity or quantity + line.returned > line.refused:
         raise ValidationError("Return quantity must be positive and within the refused quantity.")
+    target = location_for(operation, location)
+    issue = line.allocation.movement
+    if target.warehouse_id != issue.source.warehouse_id:
+        raise ValidationError("Return must be received into the dispatch warehouse.")
     if rejected:
         require(operation.actor, operation.tenant, "disposition")
     movement = None
     if accepted:
-        target = location_for(operation, location)
-        issue = line.allocation.movement
-        if target.warehouse_id != issue.source.warehouse_id:
-            raise ValidationError("Return must be received into the dispatch warehouse.")
         movement = move(operation, "receipt", issue.batch_id, accepted, destination=location)
     line.returned += quantity
     line.save(update_fields=["returned"])

@@ -5,13 +5,14 @@ from rest_framework.decorators import action
 from rest_framework.generics import get_object_or_404
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from warehouse.scope import restrict
 
 from .models import Dispatch, DispatchAllocation, Pick, PickLine
 from .serializers import (
     DispatchInputSerializer, DispatchSerializer, FulfillmentLineSerializer,
     PickInputSerializer, PickPreviewSerializer, PickSerializer,
 )
-from .services import create_pick, order_lines, post_dispatch, require, scoped_orders
+from .services import create_pick, order_lines, post_dispatch, require, require_order_access, scoped_orders
 
 
 class ReadView(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.GenericViewSet):
@@ -26,10 +27,11 @@ class ReadView(mixins.ListModelMixin, mixins.RetrieveModelMixin, viewsets.Generi
         tenant = getattr(self.request, "tenant", None)
         if tenant is None:
             return self.queryset.none()
-        return self.queryset.filter(tenant=tenant).order_by("pk")
+        return restrict(self.queryset.filter(tenant=tenant), self.request.user, tenant, self.warehouse_path).order_by("pk")
 
 
 class PickView(ReadView):
+    warehouse_path = "warehouse_id"
     queryset = Pick.objects.select_related("dispatch").prefetch_related(
         Prefetch("lines", queryset=PickLine.objects.select_related("order_line"))
     )
@@ -54,6 +56,7 @@ class PickView(ReadView):
 
 
 class DispatchView(ReadView):
+    warehouse_path = "pick__warehouse_id"
     queryset = Dispatch.objects.select_related("pick").prefetch_related(
         Prefetch("allocations", queryset=DispatchAllocation.objects.select_related("order_line", "movement"))
     )
@@ -65,4 +68,5 @@ class OrderFulfillmentView(APIView):
     def get(self, request, order_id):
         require(request.user, request.tenant, "read")
         order = get_object_or_404(scoped_orders(request.tenant), pk=order_id)
+        require_order_access(request.user, request.tenant, order)
         return Response(FulfillmentLineSerializer(order_lines(order), many=True).data)

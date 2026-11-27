@@ -10,9 +10,10 @@ from rest_framework.generics import get_object_or_404
 
 from identity.models import AuditEvent, LegalEntity
 from identity.security import authorize
-from inventory.models import Batch
+from inventory.models import MAX_QUANTITY, Batch
 from inventory.services import post_movement, require as require_inventory
 from masterdata.models import Location, Product, Supplier, Warehouse
+from warehouse.scope import require_warehouses, restrict
 
 from .models import GoodsReceipt, GoodsReceiptLine, PurchaseOrder, PurchaseOrderLine
 
@@ -56,21 +57,39 @@ def validate_products(tenant, lines):
 
 
 def save_order_lines(order, lines):
+    factors = dict(Product.objects.filter(
+        tenant_id=order.tenant_id, pk__in=[line["product"] for line in lines]
+    ).values_list("pk", "units_per_carton"))
     PurchaseOrderLine.objects.bulk_create([
         PurchaseOrderLine(
-            order=order, product_id=line["product"], ordered_quantity=line["quantity"], unit_cost=line.get("unit_cost")
+            order=order, product_id=line["product"], unit_cost=line.get("unit_cost"),
+            ordered_quantity=base_quantity(line["quantity"], line.get("uom", "base"), factors[line["product"]]),
+            input_uom=line.get("uom", "base"), input_quantity=line["quantity"],
+            units_per_carton_snapshot=factors[line["product"]],
         )
         for line in lines
     ])
 
 
-def lock_order(tenant, order_id):
-    return get_object_or_404(PurchaseOrder.objects.select_for_update(), tenant=tenant, pk=order_id)
+def base_quantity(quantity, uom, factor):
+    if uom == "carton":
+        if quantity != quantity.to_integral_value():
+            raise ValidationError("Carton quantities must be whole cartons.")
+        quantity *= factor
+    if quantity > MAX_QUANTITY:
+        raise ValidationError("Converted quantity exceeds the stock precision limit.")
+    return quantity
+
+
+def lock_order(user, tenant, order_id):
+    orders = restrict(PurchaseOrder.objects.select_for_update(), user, tenant, "warehouse_id")
+    return get_object_or_404(orders, tenant=tenant, pk=order_id)
 
 
 @transaction.atomic
 def create_order(user, tenant, reference, entity, supplier, warehouse, lines):
     require(user, tenant, "draft")
+    require_warehouses(user, tenant, warehouse)
     request_hash = fingerprint(
         entity=entity, supplier=supplier, warehouse=warehouse,
         lines=sorted(lines, key=lambda line: line["product"]),
@@ -104,7 +123,7 @@ def create_order(user, tenant, reference, entity, supplier, warehouse, lines):
 @transaction.atomic
 def replace_order_lines(user, tenant, order_id, lines):
     require(user, tenant, "draft")
-    order = lock_order(tenant, order_id)
+    order = lock_order(user, tenant, order_id)
     if order.status != PurchaseOrder.Status.DRAFT:
         raise ValidationError("Only a draft order can be edited.")
     validate_products(tenant, lines)
@@ -117,7 +136,7 @@ def replace_order_lines(user, tenant, order_id, lines):
 @transaction.atomic
 def approve_order(user, tenant, order_id):
     require(user, tenant, "approve")
-    order = lock_order(tenant, order_id)
+    order = lock_order(user, tenant, order_id)
     if order.status == PurchaseOrder.Status.APPROVED:
         return order
     if order.status != PurchaseOrder.Status.DRAFT:
@@ -135,7 +154,7 @@ def approve_order(user, tenant, order_id):
 @transaction.atomic
 def cancel_order(user, tenant, order_id):
     require(user, tenant, "cancel")
-    order = lock_order(tenant, order_id)
+    order = lock_order(user, tenant, order_id)
     if order.status == PurchaseOrder.Status.CANCELLED:
         return order
     if order.status == PurchaseOrder.Status.CLOSED:
@@ -157,9 +176,10 @@ def receive_goods(user, tenant, reference, order, location, lines):
     )
     existing = GoodsReceipt.objects.filter(tenant=tenant, reference=reference).first()
     if existing is not None:
+        require_warehouses(user, tenant, existing.order.warehouse_id)
         return retry(existing, request_hash)
 
-    purchase_order = lock_order(tenant, order)
+    purchase_order = lock_order(user, tenant, order)
     if purchase_order.status != PurchaseOrder.Status.APPROVED:
         raise ValidationError("Goods can only be received against an approved order.")
     if not Location.objects.filter(
@@ -180,10 +200,22 @@ def receive_goods(user, tenant, reference, order, location, lines):
     if not created:
         return retry(receipt, request_hash)
 
+    order_lines = purchase_order.lines.in_bulk({line["order_line"] for line in lines})
     quantities = defaultdict(int)
+    receipt_lines = []
     for line in lines:
-        quantities[line["order_line"]] += line["received_quantity"]
-    order_lines = purchase_order.lines.in_bulk(quantities)
+        order_line = order_lines.get(line["order_line"])
+        if order_line is None:
+            raise ValidationError({"lines": "All receipt lines must belong to the purchase order."})
+        uom = line.get("uom", "base")
+        if uom == "carton" and order_line.input_quantity is None:
+            raise ValidationError("Carton conversion is unavailable on historical purchase order lines.")
+        quantity = base_quantity(line["received_quantity"], uom, order_line.units_per_carton_snapshot)
+        quantities[order_line.pk] += quantity
+        receipt_lines.append(GoodsReceiptLine(
+            receipt=receipt, order_line=order_line, lot_code=line["lot_code"], expiry_date=line["expiry_date"],
+            received_quantity=quantity, input_uom=uom, input_quantity=line["received_quantity"],
+        ))
     for line_id, quantity in quantities.items():
         line = order_lines.get(line_id)
         if line is None:
@@ -192,13 +224,7 @@ def receive_goods(user, tenant, reference, order, location, lines):
             raise ValidationError({"lines": f"Received quantity exceeds unreserved stock on order line {line_id}."})
         line.reserved_quantity += quantity
     PurchaseOrderLine.objects.bulk_update(order_lines.values(), ["reserved_quantity"])
-    GoodsReceiptLine.objects.bulk_create([
-        GoodsReceiptLine(
-            receipt=receipt, order_line_id=line["order_line"], lot_code=line["lot_code"],
-            expiry_date=line["expiry_date"], received_quantity=line["received_quantity"],
-        )
-        for line in lines
-    ])
+    GoodsReceiptLine.objects.bulk_create(receipt_lines)
     audit(user, tenant, "grn.receive", receipt)
     return receipt, True
 
@@ -206,7 +232,8 @@ def receive_goods(user, tenant, reference, order, location, lines):
 @transaction.atomic
 def inspect_goods(user, tenant, receipt_id, lines):
     require(user, tenant, "inspect")
-    receipt = get_object_or_404(GoodsReceipt.objects.select_for_update(), tenant=tenant, pk=receipt_id)
+    receipts = restrict(GoodsReceipt.objects.select_for_update(of=("self",)), user, tenant, "order__warehouse_id")
+    receipt = get_object_or_404(receipts, tenant=tenant, pk=receipt_id)
     splits = {line["line"]: (line["accepted_quantity"], line["rejected_quantity"]) for line in lines}
     receipt_lines = list(receipt.lines.all())
     if receipt.status != GoodsReceipt.Status.RECEIVED:
@@ -241,7 +268,7 @@ def post_goods(user, tenant, receipt_id):
     require_inventory(user, tenant, "post")
     scope = GoodsReceipt.objects.filter(tenant=tenant)
     order_id = get_object_or_404(scope.only("order_id"), pk=receipt_id).order_id
-    order = lock_order(tenant, order_id)
+    order = lock_order(user, tenant, order_id)
     receipt = get_object_or_404(scope.select_for_update(), pk=receipt_id, order=order)
     if receipt.status == GoodsReceipt.Status.POSTED:
         return receipt

@@ -15,10 +15,11 @@ from inventory.models import MIN_QUANTITY, StockBalance
 from finance.models import Line as FinanceLine
 from inventory.models import StockMovement
 
-from . import accounting, delivery, services
+from . import accounting, delivery, payables, services
 from .reporting import PrintView, operational_report
+from .scope import entity_warehouses, require_warehouses, restrict, restrict_operations
 from .models import (
-    ControlBin, CostPool, CountSession, DeliveryLine, DeliveryShipment, OpeningValue, Operation, QuarantineCase,
+    CarrierResource, ControlBin, CostPool, CountSession, DeliveryLine, DeliveryShipment, OpeningValue, Operation, QuarantineCase,
     TransitShipment, ValuationSettings, ValuedMovement,
 )
 
@@ -125,6 +126,14 @@ class PackingInput(CommandInput):
     driver_reference = serializers.CharField(max_length=100, allow_blank=True, default="")
     vehicle_reference = serializers.CharField(max_length=100, allow_blank=True, default="")
     promised_date = serializers.DateField(default=None, allow_null=True)
+    driver = identifier(required=False, allow_null=True)
+    vehicle = identifier(required=False, allow_null=True)
+
+
+class CarrierResourceInput(CommandInput):
+    kind = serializers.ChoiceField(choices=("driver", "vehicle"))
+    code = serializers.CharField(max_length=64)
+    name = serializers.CharField(max_length=150)
 
 
 class ShipInput(CommandInput):
@@ -184,6 +193,28 @@ class MatchInput(CommandInput):
     exception_reason = reason(default="", allow_blank=True)
 
 
+class PaymentAllocationInput(serializers.Serializer):
+    bill = identifier()
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+
+
+class PaymentDraftInput(CommandInput):
+    supplier = identifier()
+    external_reference = serializers.CharField(max_length=100)
+    payment_date = serializers.DateField()
+    bank_account = identifier()
+    proof = serializers.CharField(max_length=250)
+    allocations = PaymentAllocationInput(many=True, min_length=1, max_length=100)
+
+
+class PaymentPostInput(CommandInput):
+    payment = identifier()
+
+
+class PaymentApproveInput(PaymentPostInput):
+    reason = reason()
+
+
 class OpeningDraftInput(CommandInput):
     product = identifier()
     quantity = quantity()
@@ -221,6 +252,7 @@ COMMANDS = {
     "count-approve": ("approve_count", CountInput, services.approve_count),
     "count-post": ("post_count", CountInput, services.post_count),
     "pack": ("pack", PackingInput, delivery.pack),
+    "carrier-resource": ("configure_carriers", CarrierResourceInput, delivery.register_resource),
     "ship": ("ship", ShipInput, delivery.ship),
     "delivery": ("delivery", DeliveryInput, delivery.capture_delivery),
     "inspect-return": ("inspect_return", ReturnInput, delivery.inspect_return),
@@ -228,6 +260,9 @@ COMMANDS = {
     "value-movement": ("value", ValueMovementInput, accounting.value_movement),
     "bill-draft": ("bill_draft", BillInput, accounting.draft_bill),
     "bill-match": ("bill_match", MatchInput, accounting.match_bill),
+    "payment-draft": ("payment_draft", PaymentDraftInput, payables.payment_draft),
+    "payment-approve": ("treasury_approve", PaymentApproveInput, payables.payment_approve),
+    "payment-post": ("payment_post", PaymentPostInput, payables.payment_post),
     "opening-draft": ("value_draft", OpeningDraftInput, accounting.draft_opening),
     "opening-post": ("value", OpeningPostInput, accounting.post_opening),
     "adjust-draft": ("adjust", AdjustmentInput, services.draft_adjustment),
@@ -268,8 +303,20 @@ class ReportView(APIView):
         filters.is_valid(raise_exception=True)
         entity = filters.validated_data["entity"]
         operations = Operation.objects.filter(tenant=request.tenant, entity_id=entity, entity__tenant=request.tenant)
+        scoped = restrict_operations(operations, request.user, request.tenant)
+        if report in {"valuation", "ap", "kpis", "carrier-resources"}:
+            require_warehouses(request.user, request.tenant, *entity_warehouses(request.tenant, entity))
+        if report == "ap":
+            services.require(request.user, request.tenant, "ap_read")
+            return Response(payables.reconcile(request.tenant, entity, filters.validated_data.get("through")))
+        if report not in {"valuation", "kpis"}:
+            operations = scoped
         if report == "operations":
             return Response(OperationSerializer(operations.order_by("pk"), many=True).data)
+        if report == "carrier-resources":
+            return Response(list(CarrierResource.objects.filter(
+                tenant=request.tenant, entity_id=entity, entity__tenant=request.tenant,
+            ).values("id", "kind", "code", "name", "active")))
         if report == "transit":
             rows = TransitShipment.objects.filter(operation__in=operations, remaining__gt=0)
             return Response(list(rows.values("id", "dispatch_id", "destination_id", "remaining")))
@@ -281,6 +328,7 @@ class ReportView(APIView):
             return Response(list(rows.values("id", "batch_id", "location_id", "expected", "counted", "state", "variance_movement_id")))
         if report == "stock":
             rows = StockBalance.objects.for_tenant(request.tenant).filter(batch__entity_id=entity)
+            rows = restrict(rows, request.user, request.tenant, "location__warehouse_id")
             return Response(list(rows.values(
                 "id", "batch_id", "location_id", "quantity", "held_quantity",
                 expiry_date=F("batch__expiry_date"), product=F("batch__product_id"),
@@ -354,6 +402,7 @@ class ReportView(APIView):
         return Response(operational_report(
             request.tenant, entity, report, operations.filter(created_at__date__range=(start, through)),
             start, through, filters.validated_data["days"], filters.validated_data["threshold"],
+            user=request.user,
         ))
 
 

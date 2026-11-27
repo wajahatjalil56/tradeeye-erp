@@ -5,6 +5,7 @@ from rest_framework.pagination import PageNumberPagination
 
 from identity.models import AuditEvent
 from identity.security import authorize
+from warehouse.scope import allowed_warehouses, restrict
 
 from . import models, serializers
 
@@ -95,6 +96,16 @@ class WarehouseView(MasterView):
     model = models.Warehouse
     serializer_class = serializers.WarehouseSerializer
     resource = "master.warehouse"
+
+    def get_queryset(self):
+        rows = super().get_queryset()
+        tenant = getattr(self.request, "tenant", None)
+        return restrict(rows, self.request.user, tenant, "pk") if tenant else rows
+
+    def perform_create(self, serializer):
+        if allowed_warehouses(self.request.user, self.request.tenant) is not None:
+            raise PermissionDenied("Warehouse-scoped memberships cannot create warehouse master records.")
+        super().perform_create(serializer)
 
 
 class ProductView(MasterView):

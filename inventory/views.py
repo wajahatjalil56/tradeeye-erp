@@ -2,22 +2,30 @@ from django.db import IntegrityError
 from django.db.models import F, Prefetch, Sum
 from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from masterdata.models import Location
 
-from .models import Batch, LedgerEntry, StockBalance, StockMovement, WarehouseAssignment
+from .models import Batch, LedgerEntry, StockBalance, StockHold, StockMovement, WarehouseAssignment
 from .serializers import (
     BatchSerializer,
+    HoldCreatedSerializer,
+    HoldInputSerializer,
+    HoldSerializer,
+    LocationAvailabilitySerializer,
     LocationBalanceSerializer,
     LocationSerializer,
     MovementInputSerializer,
     MovementSerializer,
+    ReleaseInputSerializer,
+    ReleaseSerializer,
     WarehouseAssignmentSerializer,
     WarehouseBalanceSerializer,
+    WarehouseAvailabilitySerializer,
 )
-from .services import post_movement, require
+from .services import hold_stock, post_movement, release_stock, require
 
 
 class InventoryView(viewsets.GenericViewSet):
@@ -26,7 +34,8 @@ class InventoryView(viewsets.GenericViewSet):
 
     def initial(self, request, *args, **kwargs):
         super().initial(request, *args, **kwargs)
-        require(request.user, request.tenant, self.create_permission if self.action == "create" else "read")
+        permission = {"create": self.create_permission, "release": "release"}.get(self.action, "read")
+        require(request.user, request.tenant, permission)
 
     def get_queryset(self):
         tenant = getattr(self.request, "tenant", None)
@@ -92,15 +101,11 @@ class MovementView(RecordsView):
 class LocationBalanceView(mixins.ListModelMixin, InventoryView):
     queryset = StockBalance.objects.select_related("batch", "location")
     serializer_class = LocationBalanceSerializer
-    tenant_scope = "batch__entity__tenant"
-
     def get_queryset(self):
-        return super().get_queryset().filter(
-            batch__product__tenant=F("batch__entity__tenant"),
-            location__tenant=F("batch__entity__tenant"),
-            location__warehouse__tenant=F("batch__entity__tenant"),
-            location__warehouse__inventory_assignment__entity=F("batch__entity"),
-        )
+        tenant = getattr(self.request, "tenant", None)
+        if tenant is None:
+            return self.queryset.none()
+        return self.queryset.for_tenant(tenant).order_by("pk")
 
 
 class WarehouseBalanceView(LocationBalanceView):
@@ -116,3 +121,52 @@ class WarehouseBalanceView(LocationBalanceView):
             .annotate(quantity=Sum("quantity"))
             .order_by("entity", "warehouse", "product", "batch")
         )
+
+
+class LocationAvailabilityView(LocationBalanceView):
+    serializer_class = LocationAvailabilitySerializer
+
+
+class WarehouseAvailabilityView(LocationBalanceView):
+    serializer_class = WarehouseAvailabilitySerializer
+
+    def get_queryset(self):
+        return (
+            super().get_queryset()
+            .values(
+                "batch", entity=F("batch__entity_id"), product=F("batch__product_id"),
+                warehouse=F("location__warehouse_id"),
+            )
+            .annotate(on_hand_quantity=Sum("quantity"), held_quantity=Sum("held_quantity"))
+            .annotate(available_quantity=F("on_hand_quantity") - F("held_quantity"))
+            .order_by("entity", "warehouse", "product", "batch")
+        )
+
+
+class HoldView(RecordsView):
+    lookup_value_regex = r"[0-9]+"
+    queryset = StockHold.objects.select_related("balance__batch", "balance__location", "release")
+    serializer_class = HoldSerializer
+    create_permission = "hold"
+
+    def get_queryset(self):
+        tenant = getattr(self.request, "tenant", None)
+        if tenant is None:
+            return self.queryset.none()
+        return self.queryset.filter(pk__in=StockHold.for_tenant(tenant)).order_by("pk")
+
+    @extend_schema(request=HoldInputSerializer, responses={200: HoldCreatedSerializer, 201: HoldCreatedSerializer})
+    def create(self, request, *args, **kwargs):
+        serializer = HoldInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        hold, created = hold_stock(request.user, request.tenant, **serializer.validated_data)
+        code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(HoldCreatedSerializer(hold).data, status=code)
+
+    @extend_schema(request=ReleaseInputSerializer, responses=ReleaseSerializer)
+    @action(detail=True, methods=["post"])
+    def release(self, request, pk=None, **kwargs):
+        serializer = ReleaseInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        release = release_stock(request.user, request.tenant, pk, **serializer.validated_data)
+        return Response(ReleaseSerializer(release).data)

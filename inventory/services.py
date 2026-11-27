@@ -1,11 +1,12 @@
 from django.db import transaction
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
+from rest_framework.generics import get_object_or_404
 
 from identity.models import AuditEvent
 from identity.security import authorize
 from masterdata.models import Location
 
-from .models import MAX_QUANTITY, Batch, LedgerEntry, StockBalance, StockMovement
+from .models import MAX_QUANTITY, Batch, LedgerEntry, StockBalance, StockHold, StockMovement, StockRelease
 
 
 class ReferenceConflict(APIException):
@@ -23,6 +24,79 @@ def check_retry(movement, payload):
     if any(getattr(movement, field) != value for field, value in payload.items()):
         raise ReferenceConflict()
     return movement, False
+
+
+def locked_balances():
+    return StockBalance.objects.select_for_update(of=("self",))
+
+
+def audit_hold(user, hold, action, reason):
+    AuditEvent.objects.create(
+        tenant_id=hold.tenant_id, actor=user, action=f"inventory.{action}", target=str(hold.pk),
+        details={"reference": str(hold.reference), "quantity": str(hold.quantity), "reason": reason},
+    )
+
+
+def retry_hold(hold, requested):
+    balance = hold.balance
+    original = (
+        balance.batch.entity_id, balance.location.warehouse_id, balance.location_id,
+        balance.batch_id, hold.quantity, hold.reason,
+    )
+    if original != requested:
+        raise ReferenceConflict("Reference already used with a different hold payload.")
+    return hold, False
+
+
+@transaction.atomic
+def hold_stock(user, tenant, reference, entity, warehouse, location, batch, quantity, reason):
+    require(user, tenant, "hold")
+    requested = (entity, warehouse, location, batch, quantity, reason)
+    existing = StockHold.for_tenant(tenant).filter(reference=reference).first()
+    if existing is not None:
+        return retry_hold(existing, requested)
+
+    balance = locked_balances().for_tenant(tenant).filter(
+        batch_id=batch, batch__entity_id=entity, batch__product__active=True,
+        batch__product__is_active=True, batch__product__deleted_at__isnull=True,
+        location_id=location, location__is_active=True, location__deleted_at__isnull=True,
+        location__warehouse_id=warehouse, location__warehouse__active=True,
+        location__warehouse__is_active=True, location__warehouse__deleted_at__isnull=True,
+    ).first()
+    if balance is None:
+        raise ValidationError({"balance": "Use an existing stock balance within the active warehouse, location and entity."})
+
+    hold, created = StockHold.objects.get_or_create(
+        tenant=tenant, reference=reference,
+        defaults={"balance": balance, "quantity": quantity, "reason": reason, "held_by": user},
+    )
+    if not created:
+        if not StockHold.for_tenant(tenant).filter(pk=hold.pk).exists():
+            raise ReferenceConflict("Reference already used by another hold.")
+        return retry_hold(hold, requested)
+    if quantity > balance.available_quantity:
+        raise ValidationError({"quantity": "Insufficient available stock."})
+    balance.held_quantity += quantity
+    balance.save(update_fields=["held_quantity"])
+    audit_hold(user, hold, "hold", reason)
+    return hold, True
+
+
+@transaction.atomic
+def release_stock(user, tenant, hold_id, reason):
+    require(user, tenant, "release")
+    hold = get_object_or_404(StockHold.for_tenant(tenant), pk=hold_id)
+    balance = get_object_or_404(locked_balances().for_tenant(tenant), pk=hold.balance_id)
+    existing = StockRelease.objects.filter(hold=hold).first()
+    if existing is not None:
+        if existing.reason != reason:
+            raise ReferenceConflict("This hold was already released with a different reason.")
+        return existing
+    release = StockRelease.objects.create(hold=hold, reason=reason, released_by=user)
+    balance.held_quantity -= hold.quantity
+    balance.save(update_fields=["held_quantity"])
+    audit_hold(user, hold, "release", reason)
+    return release
 
 
 @transaction.atomic
@@ -60,7 +134,7 @@ def post_movement(user, tenant, reference, kind, entity, batch, quantity, source
     # Lock in the same order for receipts, issues and opposing transfers.
     balances = {}
     for location_id in sorted(location_ids):
-        balance, _ = StockBalance.objects.select_for_update().get_or_create(
+        balance, _ = locked_balances().get_or_create(
             batch_id=batch, location_id=location_id, defaults={"quantity": 0}
         )
         balances[location_id] = balance
@@ -73,6 +147,8 @@ def post_movement(user, tenant, reference, kind, entity, batch, quantity, source
         balance.quantity += delta
         if balance.quantity < 0:
             raise ValidationError({"quantity": "Insufficient stock."})
+        if balance.quantity < balance.held_quantity:
+            raise ValidationError({"quantity": "Insufficient available stock."})
         if balance.quantity > MAX_QUANTITY:
             raise ValidationError({"quantity": "Resulting location balance exceeds the supported limit."})
         balance.save(update_fields=["quantity"])

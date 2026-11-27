@@ -11,7 +11,9 @@ from .models import (
     Batch,
     LedgerEntry,
     StockBalance,
+    StockHold,
     StockMovement,
+    StockRelease,
     WarehouseAssignment,
 )
 
@@ -138,3 +140,73 @@ class WarehouseBalanceSerializer(serializers.Serializer):
     batch = serializers.IntegerField()
     warehouse = serializers.IntegerField()
     quantity = serializers.DecimalField(max_digits=None, decimal_places=QUANTITY_PLACES)
+
+
+class ReleaseInputSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=250)
+
+
+class HoldInputSerializer(ReleaseInputSerializer):
+    reference = serializers.UUIDField()
+    entity = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    warehouse = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    location = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    batch = serializers.IntegerField(min_value=1, max_value=2**63 - 1)
+    quantity = serializers.DecimalField(
+        max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES, min_value=MIN_QUANTITY
+    )
+
+
+class ReleaseSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = StockRelease
+        fields = ["id", "hold", "reason", "released_by", "released_at"]
+        read_only_fields = fields
+
+
+class HoldCreatedSerializer(serializers.ModelSerializer):
+    entity = serializers.IntegerField(source="balance.batch.entity_id")
+    product = serializers.IntegerField(source="balance.batch.product_id")
+    warehouse = serializers.IntegerField(source="balance.location.warehouse_id")
+    location = serializers.IntegerField(source="balance.location_id")
+    batch = serializers.IntegerField(source="balance.batch_id")
+
+    class Meta:
+        model = StockHold
+        fields = [
+            "id", "reference", "entity", "product", "warehouse", "location", "batch",
+            "quantity", "reason", "held_by", "held_at",
+        ]
+        read_only_fields = fields
+
+
+class HoldSerializer(HoldCreatedSerializer):
+    release = ReleaseSerializer(read_only=True, allow_null=True)
+
+    class Meta(HoldCreatedSerializer.Meta):
+        fields = [*HoldCreatedSerializer.Meta.fields, "release"]
+        read_only_fields = fields
+
+
+class LocationAvailabilitySerializer(LocationBalanceSerializer):
+    on_hand_quantity = serializers.DecimalField(
+        source="quantity", max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES
+    )
+    available_quantity = serializers.DecimalField(max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES)
+
+    class Meta(LocationBalanceSerializer.Meta):
+        fields = [
+            "entity", "product", "batch", "warehouse", "location",
+            "on_hand_quantity", "held_quantity", "available_quantity",
+        ]
+        read_only_fields = fields
+
+
+class WarehouseAvailabilitySerializer(serializers.Serializer):
+    entity = serializers.IntegerField()
+    product = serializers.IntegerField()
+    batch = serializers.IntegerField()
+    warehouse = serializers.IntegerField()
+    on_hand_quantity = serializers.DecimalField(max_digits=None, decimal_places=QUANTITY_PLACES)
+    held_quantity = serializers.DecimalField(max_digits=None, decimal_places=QUANTITY_PLACES)
+    available_quantity = serializers.DecimalField(max_digits=None, decimal_places=QUANTITY_PLACES)

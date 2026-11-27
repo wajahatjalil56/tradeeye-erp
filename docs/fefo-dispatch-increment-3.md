@@ -24,9 +24,9 @@ Send a tenant-unique UUID reference to `POST picks/`. Omit `lines` to request al
 
 ## Batch eligibility and order
 
-- Use positive balances at active locations for an active product under the sales order's tenant and legal entity.
+- Use positive available balances at active locations for an active product under the sales order's tenant and legal entity. [Stock holds](stock-hold-increment-4.md) reduce available quantity for both preview and posting.
 - Compare expiry to Django's local date (Asia/Karachi). A lot expiring today is eligible through today. Expired lots are excluded.
-- Allocate dated lots by earliest expiry first, then by lot code and location ID. Allocate undated lots after all eligible dated lots, using the same code and location tie-break. Product-specific expiry rules and hold/quarantine statuses are absent in the current schema.
+- Allocate dated lots by earliest expiry first, then by lot code and location ID. Allocate undated lots after all eligible dated lots, using the same code and location tie-break. There are currently no product-specific expiry rules.
 
 ## Dispatch
 

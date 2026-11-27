@@ -73,16 +73,65 @@ class StockMovement(models.Model):
         ]
 
 
+class StockBalanceQuerySet(models.QuerySet):
+    def for_tenant(self, tenant):
+        return self.filter(
+            batch__entity__tenant=tenant, batch__product__tenant=tenant,
+            location__tenant=tenant, location__warehouse__tenant=tenant,
+            location__warehouse__inventory_assignment__entity=F("batch__entity"),
+        )
+
+
 class StockBalance(models.Model):
     batch = models.ForeignKey(Batch, on_delete=models.PROTECT)
     location = models.ForeignKey("masterdata.Location", on_delete=models.PROTECT)
     quantity = models.DecimalField(max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES)
+    held_quantity = models.DecimalField(
+        max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES, default=0
+    )
+
+    objects = StockBalanceQuerySet.as_manager()
+
+    @property
+    def available_quantity(self):
+        return self.quantity - self.held_quantity
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["batch", "location"], name="inv_balance_key"),
             models.CheckConstraint(condition=Q(quantity__gte=0), name="inv_balance_nonnegative"),
+            models.CheckConstraint(
+                condition=Q(held_quantity__gte=0, held_quantity__lte=F("quantity")),
+                name="inv_held_within_balance",
+            ),
         ]
+
+
+class StockHold(models.Model):
+    tenant = models.ForeignKey("identity.Tenant", on_delete=models.PROTECT)
+    balance = models.ForeignKey(StockBalance, on_delete=models.PROTECT)
+    reference = models.UUIDField()
+    quantity = models.DecimalField(max_digits=QUANTITY_DIGITS, decimal_places=QUANTITY_PLACES)
+    reason = models.CharField(max_length=250)
+    held_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    held_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["tenant", "reference"], name="inv_hold_ref"),
+            models.CheckConstraint(condition=Q(quantity__gt=0), name="inv_hold_positive"),
+        ]
+
+    @classmethod
+    def for_tenant(cls, tenant):
+        return cls.objects.filter(tenant=tenant, balance__in=StockBalance.objects.for_tenant(tenant))
+
+
+class StockRelease(models.Model):
+    hold = models.OneToOneField(StockHold, on_delete=models.PROTECT, related_name="release")
+    reason = models.CharField(max_length=250)
+    released_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    released_at = models.DateTimeField(auto_now_add=True)
 
 
 class LedgerEntry(models.Model):

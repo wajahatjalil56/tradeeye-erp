@@ -6,7 +6,7 @@ from json import dumps
 from uuid import NAMESPACE_URL, uuid5
 
 from django.db import transaction
-from django.db.models import Q, Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 from rest_framework.exceptions import APIException, PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
@@ -14,7 +14,7 @@ from rest_framework.generics import get_object_or_404
 from identity.models import AuditEvent
 from identity.security import authorize
 from inventory.models import StockBalance
-from inventory.services import post_movement, require as require_inventory
+from inventory.services import locked_balances, post_movement, require as require_inventory
 from masterdata.models import Location, Warehouse
 from sales.models import Order
 
@@ -110,18 +110,18 @@ def requested_lines(order, lines, pick=None):
 
 def allocate(order, warehouse, location, requests, *, lock=False):
     today = timezone.localdate()
-    balances = StockBalance.objects.select_related("batch").filter(
+    balances = (locked_balances() if lock else StockBalance.objects.all()).select_related("batch").filter(
         batch__entity_id=order.entity_id, batch__product_id__in=[line.product_id for line, _ in requests],
         batch__product__tenant_id=order.tenant_id, batch__product__active=True,
         batch__product__is_active=True, batch__product__deleted_at__isnull=True,
-        quantity__gt=0, location__warehouse_id=warehouse, location__tenant_id=order.tenant_id,
+        quantity__gt=F("held_quantity"), location__warehouse_id=warehouse, location__tenant_id=order.tenant_id,
         location__is_active=True, location__deleted_at__isnull=True,
     ).filter(Q(batch__expiry_date__gte=today) | Q(batch__expiry_date__isnull=True))
     if location is not None:
         balances = balances.filter(location_id=location)
     if lock:
         # Match procurement's product/lot order and Inventory's location lock order.
-        balances = balances.order_by("batch__product_id", "batch__code", "location_id").select_for_update(of=("self",))
+        balances = balances.order_by("batch__product_id", "batch__code", "location_id")
 
     candidates = defaultdict(list)
     for balance in balances:
@@ -137,7 +137,7 @@ def allocate(order, warehouse, location, requests, *, lock=False):
             ),
         )
         for balance in eligible:
-            quantity = min(remaining, balance.quantity)
+            quantity = min(remaining, balance.available_quantity)
             allocations.append((balance, quantity))
             remaining -= quantity
             if remaining == 0:

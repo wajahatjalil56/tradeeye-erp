@@ -19,7 +19,7 @@
 | Warehouse AP open items and settlement | Verified | Posted bills generate open items. Maker, Treasury reviewer and Finance signatory are distinct. Final API settled PKR 500.00 in two payments, reconciled at each step and verified approval and retry behavior. Tests cover overpayment, partial/final settlement and atomic rollback after journal creation. |
 | Broader Phase 4B acceptance | Pending | The warehouse AP workflow is verified. The enterprise blueprint also describes payment proposals, supplier statement reconciliation and amount-based signatory routing. The approved Phase 4B requirements and operational approval limits are needed to determine which of those controls are part of warehouse sign-off. |
 | Inventory costing and GL reconciliation | Verified | Tests cover evidence-backed opening and weighted average. Final API scenarios reconcile inventory and GL at PKR 500.00 and PKR 100.00. Unvalued movements are listed separately. |
-| Warehouse scope and audit | Partial | Scoped users passed allowed and denied list, detail, workflow, report, print and two-endpoint transfer tests. New operations record warehouse attribution. Pre-upgrade generic operations without attribution remain restricted to users with tenant-wide access. Historical warehouse matching needs a source of approved warehouse assignments for ambiguous operations. |
+| Warehouse scope and audit | Partial | Scoped users passed allowed and denied list, detail, workflow, report, print and two-endpoint transfer tests. New operations record warehouse attribution. Pre-upgrade generic operations without attribution remain restricted to users with tenant-wide access. The sign-off follow-up linked 15 deterministic historical rows. Three entity-wide records need an approved access decision. |
 | Reports and printable documents | Verified | API checks cover 5 print types, PO and GRN quantities, trace date filtering, near-expiry, threshold, count, transit, carrier and POD results. Stock and reports share warehouse scope. |
 | Enterprise blueprint acceptance | Partial | Blueprint §§3 and 7 and the approval matrix were compared. Warehouse physical return handling is verified. Finance credit-note integration and production approval limits need an approved policy or decision confirming whether those controls are part of this closeout. |
 | PostgreSQL migrations and final verification | Verified | Final clean PostgreSQL suite and disposable upgrade from the checkpoint schema passed. Pending migration plan was empty. |
@@ -120,7 +120,7 @@ Baseline command, exit 0, 84 tests OK in 24.825 s.
 docker compose run --rm --build api python manage.py test core identity masterdata sales finance inventory procurement fulfillment warehouse --verbosity 2
 ~~~
 
-Final clean PostgreSQL command, exit 0. Django reported no system-check issues, migration drift reported No changes detected, and 89 tests passed in 28.424 s.
+Final clean PostgreSQL command, exit 0. At the earlier checkpoint, Django reported no system-check issues, migration drift reported No changes detected, and 89 tests passed in 28.424 s.
 
 ~~~sh
 docker compose run --rm --build api sh -c "python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test core identity masterdata sales finance inventory procurement fulfillment warehouse --verbosity 2"
@@ -149,3 +149,48 @@ All stated AP and inventory reconciliation differences were PKR 0.00. The fulfil
 Verification logs, under C:\Users\DELL\AppData\Local\Temp, include tradeeye-closeout-baseline-64dca667.log, tradeeye-closeout-final-focused.log, tradeeye-closeout-final-treasury-e08faa90.log, tradeeye-closeout-upgrade-whverify_0a86cdcdc.log, tradeeye-closeout-final-upgrade-whverify_0a86cdcdc.log, tradeeye-closeout-live-reports-whverify_0a86cdcdc.log, tradeeye-closeout-final-live-retry-whverify_0a86cdcdc.log and tradeeye-closeout-final-live-b-whverify_0a86cdcdc.log.
 
 The existing PostgreSQL backup passed pg_restore --list with 631 archive entries. The previous Git bundle passed git bundle verify and git bundle list-heads. It preserved complete history, the branch tip at the recorded checkpoint and six prior verified tags. The new bundle records the follow-up branch tip and those verified tags. The Phase 5 sign-off tag remains pending for the partial and pending coverage rows above.
+
+## Sign-off follow-up on 2026-11-28
+
+The starting branch was codex/phase-5-warehouse-closeout at d762ca863d327941b9d8b61f85e71d602237823c with a clean tracked worktree. The checkpoint ancestry check, git bundle verify and git bundle list-heads returned 0. The latest starting bundle d762ca863d32-e376cd09 contains that exact branch tip and six prior verified tags. The warehouse sign-off tag was absent.
+
+### Finance scope
+
+Reviewed the original Warehouse closeout request §5, the subsequent request for warehouse AP, the Phase 4 document under Scope and decisions, and the TradeEye ERP Enterprise Blueprint Part 7, Approval Matrix (Proposed Policy), and Finance §7, AP Core Working. The Phase 4 document limits that increment to manual GL. The Warehouse requests explicitly require three-way matching, open items, payment allocation, settlement and AP-to-GL reconciliation. These flows passed. Workspace, attachments, Downloads and Git history contained Phase 4B references. The approved TradeEye_ERP_Phase_4B.md, amendments and ratified approval limits were unavailable.
+
+| Control | Source | Phase 5 sign-off status |
+| --- | --- | --- |
+| Supplier payment proposals | Finance §7, AP Core Working step 10 | Awaiting owner decision on whether batches and their review workflow are required. The implemented payment draft handles individual allocations. |
+| Supplier statement reconciliation | Finance §7, AP Core Working step 13 and AP Reports | Awaiting owner decision on whether matching supplier statements and resolving differences are required. AP-to-GL reconciles internal ledger amounts. |
+| Amount-based signatory routing | Part 7, Vendor bill payment row and tenant-specific thresholds note | Treasury review and independent Finance sign-off passed. Awaiting the Phase 5 applicability decision and, if required, threshold bands, currencies, entities, signatory roles and delegation rules. |
+| Customer credit-note integration | Part 7, Customer return / credit note row | Physical returns passed. Awaiting the Phase 5 applicability decision and, if required, invoice linkage and Sales/Finance approval limits. |
+
+### Historical attribution
+
+The local Compose database tradeeye had 18 warehouse.Operation records with missing warehouse links. Related records already store or derive warehouse context. The warehouse_attribution management command previews by default and applies only deterministic single-warehouse links with --apply. It uses transaction relationships and checks tenant and legal entity consistency. It writes only the operation-to-warehouse relation. Entity-wide Finance controls retain their entity-wide policy.
+
+15 operations mapped to warehouse 7. IDs 1, 3–8 and 12–19 were linked. The repeat run applied zero links. Three entity-wide records remain tenant-wide-only in operation history pending a decision.
+
+| Model and ID | Kind | Candidate warehouse IDs | Reason and required review |
+| --- | --- | --- | --- |
+| warehouse.Operation 2 | valuation-config | 7 | Entity accounting configuration has no transaction warehouse. Approve tenant-wide historical access or supply an authorized alternative mapping. |
+| warehouse.Operation 9 | bill-draft | 7 | Bill processing is scoped to the entity and can span warehouses. GRN line locations provide stock evidence. A warehouse ACL for legacy Finance operations needs approval. |
+| warehouse.Operation 10 | bill-match | 7 | Matching authorizes an entity-level liability. The scope decision for the bill should also cover matching. |
+
+The access regression covers dry-run behavior, deterministic records before and after linking, ambiguous cross-warehouse records, tenant-wide and scoped readers, cross-tenant denial and repeat execution. Exact row checksums matched for 10 stock balances, 19 ledger entries, 12 GL lines and 18 posted warehouse operations in local tradeeye.
+
+### Fresh verification
+
+~~~sh
+docker compose run --rm --build api sh -c 'python manage.py check && python manage.py makemigrations --check --dry-run && python manage.py test core identity masterdata sales finance inventory procurement fulfillment warehouse --verbosity 2'
+~~~
+
+Exit 0. Django checks passed, migration drift reported No changes detected and 90 tests passed in 29.340 s on fresh PostgreSQL. A disposable copy upgraded through procurement.0004, warehouse.0007 and warehouse.0008. Final attribution ran on a disposable checkpoint-schema copy with an empty migration plan, 15 links then 0, and identical protected-row checksums. This follow-up adds a management command and requires no new schema migration.
+
+After verification and a custom-format backup verified by pg_restore --list with 809 entries, the three existing migrations and 15 links were applied to local tradeeye. migrate --check returned 0 and migrate --plan was empty. The review list on local tradeeye has exactly three rows.
+
+The rebuilt verification API matched 120 source hashes. HTTP warehouse smoke checks used synthetic fixtures and exited 0. Purchasing verified 10 ordered, 6 received, 5 accepted and put away, 1 supplier-owned retained and 4 outstanding. Inventory and GL both showed PKR 500.00. AP and GL agreed at PKR 500.00, 300.00 and 0.00 after the invoice and two payments. Delivery verified 6 dispatched, 5 delivered, 1 refused and 1 restocked, leaving 1 unit. Inventory and GL both showed PKR 100.00. AP and GL each showed PKR 0.00. All differences were PKR 0.00. Identical posting, POD and return retries returned the original results. All 18 temporary tokens were revoked.
+
+Logs under C:\Users\DELL\AppData\Local\Temp are tradeeye-signoff-final-tests.log, tradeeye-signoff-attribution-final.log, tradeeye-signoff-dev-attribution.log and tradeeye-signoff-smoke-final.log. The PostgreSQL backup is C:\Users\DELL\TradeEye-Backups\tradeeye-dev-pre-warehouse-attribution-20261128-0445ae0d03.dump.
+
+The sign-off tag remains pending for the four Finance scope decisions and the approved disposition of the three legacy entity-wide records.

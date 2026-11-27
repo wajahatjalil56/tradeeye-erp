@@ -1,4 +1,6 @@
+import json
 from decimal import Decimal
+from io import StringIO
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from unittest.mock import patch
@@ -201,6 +203,65 @@ class ReceivingTests(WarehouseAPI, ProcurementFixtures, TestCase):
         self.assertEqual(Decimal(report("low-stock", threshold=5)[0]["available"]), 5)
         self.assertEqual(report("trace", **{"from": "2000-01-01", "through": "2000-01-02"}), [])
         self.assertEqual(report("trace")[0]["id"], line.stock_movement_id)
+
+
+
+    def test_historical_attribution_preserves_stock_and_scope(self):
+        order, line = self.inspected_receipt()
+        other = self.create_location(self.entity, "historical-other")
+        batch = line.stock_movement.batch_id
+        retained_bin = self.command("control-bin", kind="quarantine", warehouse=order.warehouse_id,
+                                    code="history", name="History")["location"]
+        self.command("retain-rejected", grn_line=line.pk, location=retained_bin, quantity="1",
+                     ownership="supplier", reason="Historical receipt")
+        transit = self.command("control-bin", kind="transit", warehouse=order.warehouse_id,
+                               code="transit-history", name="Historical transit")["location"]
+        ref = uuid4()
+        self.command("transit-dispatch", reference=ref, batch=batch, quantity="1", source=self.location.pk,
+                     destination=other.pk, transit=transit)
+        ambiguous = Operation.objects.get(reference=ref)
+        ambiguous.warehouses.clear()
+        foreign_tenant = Tenant.objects.create(name="Foreign", slug="history-foreign")
+        invalid = Operation.objects.create(
+            tenant=foreign_tenant, entity=self.entity, reference=uuid4(), kind="control-bin",
+            actor=self.user, payload={}, result={"location": retained_bin},
+        )
+        deterministic = list(Operation.objects.filter(tenant=self.tenant).exclude(pk=ambiguous.pk).order_by("pk"))
+        for operation in deterministic:
+            operation.warehouses.clear()
+        stock = list(StockBalance.objects.order_by("pk").values())
+        ledger = list(LedgerEntry.objects.order_by("pk").values())
+        gl = list(Journal.objects.order_by("pk").values())
+        reports = reverse("warehouse-report", args=["operations"])
+
+        def visible():
+            response = self.client.get(reports, {"entity": self.entity.pk})
+            self.assertEqual(response.status_code, 200)
+            return {row["id"] for row in response.data}
+
+        expected = {operation.pk for operation in deterministic}
+        self.assertEqual(visible(), expected | {ambiguous.pk})
+        scope = WarehouseScope.objects.create(membership=Membership.objects.get(tenant=self.tenant, user=self.user))
+        scope.warehouses.add(order.warehouse, other.warehouse)
+        self.assertEqual(visible(), set())
+
+        preview = StringIO()
+        call_command("warehouse_attribution", stdout=preview)
+        preview = json.loads(preview.getvalue())
+        self.assertEqual(preview["deterministic"], len(expected))
+        candidates = {row["id"]: row["candidate_warehouse_ids"] for row in preview["review"]}
+        self.assertEqual(candidates, {ambiguous.pk: sorted([order.warehouse_id, other.warehouse_id]), invalid.pk: []})
+        self.assertEqual(visible(), set())
+        call_command("warehouse_attribution", apply=True, stdout=StringIO())
+        self.assertEqual(visible(), expected)
+        report = StringIO()
+        call_command("warehouse_attribution", apply=True, stdout=report)
+        self.assertEqual(json.loads(report.getvalue())["applied"], 0)
+        self.assertEqual(list(StockBalance.objects.order_by("pk").values()), stock)
+        self.assertEqual(list(LedgerEntry.objects.order_by("pk").values()), ledger)
+        self.assertEqual(list(Journal.objects.order_by("pk").values()), gl)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {mint_token(self.user, foreign_tenant)}")
+        self.assertEqual(self.client.get(reports, {"entity": self.entity.pk}).status_code, 403)
 
 
 class DeliveryTests(WarehouseAPI, DispatchFixtures, TestCase):

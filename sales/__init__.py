@@ -1,0 +1,1 @@
+"""TradeEye sales application."""

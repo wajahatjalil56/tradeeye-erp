@@ -1,0 +1,89 @@
+{% load static %}
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="View Trade Eye sales order details and approval status.">
+    <title>Order {{ order_id }} | Trade Eye</title>
+    <link rel="stylesheet" href="{% static 'core/order_dashboard.css' %}">
+    <script src="{% static 'core/order_dashboard.js' %}" defer></script>
+</head>
+<body>
+    <header class="topbar">
+        <div class="shell topbar-inner">
+            <span class="brand"><span class="brand-mark" aria-hidden="true">TE</span> Trade Eye</span>
+            <button class="sign-out" id="sign-out" type="button" hidden>Sign out</button>
+        </div>
+    </header>
+
+    <main class="shell" id="dashboard" data-order-url="{% url 'orders-detail' order_id %}"
+          data-login-url="{% url 'login' %}" data-logout-url="{% url 'logout' %}">
+        <p class="section-label">Sales orders</p>
+        <div class="page-heading">
+            <h1>Order #{{ order_id }}</h1>
+            <span class="status" id="order-status" hidden></span>
+        </div>
+        <p id="notice" class="notice" role="status" hidden></p>
+
+        <section id="sign-in" class="panel sign-in" aria-labelledby="sign-in-heading">
+            <h2 id="sign-in-heading">Sign in to view this order</h2>
+            <form id="login-form" method="post">
+                <label for="tenant">Tenant</label>
+                <input id="tenant" name="tenant" value="demo" autocomplete="organization" required>
+                <label for="username">Username</label>
+                <input id="username" name="username" autocomplete="username" required>
+                <label for="password">Password</label>
+                <input id="password" name="password" type="password" autocomplete="current-password" required>
+                <button class="primary-button" type="submit">Sign in</button>
+            </form>
+        </section>
+
+        <div id="order-content" hidden>
+            <section class="panel approval" aria-labelledby="approval-heading">
+                <h2 id="approval-heading">Order approval</h2>
+                <ol class="approval-steps">
+                    <li class="step">
+                        <span class="step-marker" aria-hidden="true"></span>
+                        <div>
+                            <span class="step-label">Draft created</span>
+                            <span id="maker" class="step-user"></span>
+                        </div>
+                    </li>
+                    <li class="step" id="review-step">
+                        <span class="step-marker" aria-hidden="true"></span>
+                        <div>
+                            <span class="step-label" id="review-outcome"></span>
+                            <span id="reviewer" class="step-user"></span>
+                        </div>
+                    </li>
+                </ol>
+            </section>
+
+            <div class="details-grid">
+                <section class="panel items" aria-labelledby="items-heading">
+                    <h2 id="items-heading">Line items</h2>
+                    <div class="table-wrap" tabindex="0" role="region" aria-label="Order line items">
+                        <table>
+                            <thead>
+                                <tr><th scope="col">Product</th><th scope="col">Quantity</th><th scope="col">Unit price</th><th scope="col">Discount</th><th scope="col">Total</th></tr>
+                            </thead>
+                            <tbody id="order-lines"></tbody>
+                        </table>
+                    </div>
+                    <div class="order-total"><span>Order total</span><strong id="order-total"></strong></div>
+                </section>
+
+                <section class="panel order-details" aria-labelledby="details-heading">
+                    <h2 id="details-heading">Details</h2>
+                    <dl>
+                        <div><dt>Type</dt><dd id="order-kind"></dd></div>
+                        <div><dt>Created</dt><dd id="order-created"></dd></div>
+                        <div><dt>Reference</dt><dd id="order-reference" class="reference"></dd></div>
+                    </dl>
+                </section>
+            </div>
+        </div>
+    </main>
+</body>
+</html>

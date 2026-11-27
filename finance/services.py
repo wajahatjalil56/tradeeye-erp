@@ -1,0 +1,74 @@
+from django.db import connection, transaction
+from rest_framework.exceptions import PermissionDenied, ValidationError
+
+from identity.models import AuditEvent
+from identity.security import authorize
+
+from .models import Journal, Intent, Line, Period
+from .serializers import EntrySerializer, validate_entries
+
+
+def require(user, tenant, action):
+    if not authorize(user, tenant, "finance", action):
+        raise PermissionDenied("Finance permission required")
+
+
+def audit(user, tenant, action, obj):
+    AuditEvent.objects.create(
+        actor=user, tenant=tenant, action=action, target=f"{obj._meta.label}:{obj.pk}"
+    )
+
+
+def require_ledger_guards():
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT count(*) FROM pg_trigger
+            WHERE tgenabled IN ('O', 'A')
+              AND (
+                (tgrelid = 'finance_journal'::regclass AND tgname IN ('fin_balance_j', 'fin_immutable_j'))
+                OR
+                (tgrelid = 'finance_line'::regclass AND tgname IN ('fin_balance_l', 'fin_immutable_l', 'fin_scope_l'))
+              )
+            """
+        )
+        if cursor.fetchone()[0] != 5:
+            raise ValidationError("Ledger guards not installed")
+
+
+@transaction.atomic
+def post(user, tenant, intent_id):
+    require(user, tenant, "post")
+    require_ledger_guards()
+    intent = Intent.objects.select_for_update().filter(tenant=tenant, pk=intent_id).first()
+    if intent is None:
+        raise ValidationError("Unknown intent")
+    if intent.maker_id == user.pk:
+        raise PermissionDenied("Independent checker required")
+
+    existing = Journal.objects.filter(intent=intent).first()
+    if existing is not None:
+        return existing
+
+    period = Period.objects.select_for_update().filter(
+        pk=intent.period_id, tenant=tenant, entity_id=intent.entity_id
+    ).first()
+    if period is None or period.closed or not period.start <= intent.date <= period.end:
+        raise ValidationError("Period unavailable")
+
+    entries = EntrySerializer(data=intent.lines, many=True, min_length=2, max_length=200)
+    entries.is_valid(raise_exception=True)
+    rows = entries.validated_data
+    validate_entries(tenant, intent.entity_id, rows)
+
+    journal = Journal.objects.create(
+        tenant=tenant, entity_id=intent.entity_id, intent=intent, checker=user
+    )
+    Line.objects.bulk_create(
+        [
+            Line(journal=journal, account_id=row["account"], debit=row["debit"], credit=row["credit"])
+            for row in rows
+        ]
+    )
+    audit(user, tenant, "finance.post", journal)
+    return journal

@@ -19,9 +19,6 @@ Send `reference` (UUID), `kind`, `entity`, `batch`, `quantity` and the relevant 
 
 New postings return HTTP 201. An identical retry under the same tenant returns the original movement and its ledger entries with HTTP 200. A reference reused with a different payload returns HTTP 409. Insufficient stock returns HTTP 400.
 
-## Pending for the next increment
+## Subsequent increments
 
-- Procurement and purchase orders
-- Goods receipt note (GRN) inspection
-- First-expired, first-out (FEFO) picking
-- Finance valuation
+Purchase orders, goods receipt note (GRN) inspection and stock posting are covered in [Procurement and quality inspection](procurement-increment-2.md). That document also tracks the remaining FEFO, supplier invoice and finance valuation work.

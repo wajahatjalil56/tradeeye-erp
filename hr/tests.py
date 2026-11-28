@@ -35,6 +35,7 @@ class PayrollTests(TransactionTestCase):
         self.checker = self.user(self.tenant, "checker", hr=("payroll_read", "payroll_release", "leave_approve"),
                                  finance=("read", "post", "close"))
         self.ordinary = self.user(self.tenant, "ordinary", hr=("employee_read", "attendance_read", "leave_read"))
+        self.controller = self.user(self.tenant, "payroll-controller", hr=("payroll_read", "payroll_review"))
         self.finance = self.user(self.tenant, "finance", finance=("read", "post", "draft"))
         self.period = Period.objects.create(
             tenant=self.tenant, entity=self.entity, start=date(2026, 1, 1), end=date(2026, 1, 31),
@@ -94,6 +95,12 @@ class PayrollTests(TransactionTestCase):
         self.send("hr-attendance-list", attendance, expected=400)
         self.send("hr-attendance-list", {**attendance, "day": (today - timedelta(days=1)).isoformat()}, expected=400)
         leave = {"employee": self.employee, "start": today.isoformat(), "end": today.isoformat()}
+        from .models import HRRecord
+
+        HRRecord.objects.create(
+            tenant=self.tenant, entity=self.entity, employee_id=self.employee, kind="leave_credit",
+            key="opening", day=today, payload={"units": "1"}, maker=self.maker, checker=self.checker,
+        )
         first = self.send("hr-leave-list", leave)
         overlapping = self.send("hr-leave-list", leave)
         self.send("hr-leave-approve", args=[first["id"]], expected=403)
@@ -118,6 +125,10 @@ class PayrollTests(TransactionTestCase):
         self.auth(self.maker)
         self.send("hr-employee-list", self.employee_data(code="E-2", org_unit=org.pk), expected=400)
 
+    def review_payroll(self, run):
+        self.auth(self.controller)
+        return self.send("hr-payroll-review", args=[run["id"]], expected=200)
+
     def test_payroll_snapshot_balances_permissions_and_retry(self):
         self.salary()
         self.salary(effective="2026-01-20", basic="200.00")
@@ -141,6 +152,9 @@ class PayrollTests(TransactionTestCase):
         self.send("hr-payroll-release", args=[run["id"]], expected=403)
         self.auth(self.checker)
         self.get("hr-salary-list", expected=403)
+        self.send("hr-payroll-release", args=[run["id"]], expected=403)
+        self.review_payroll(run)
+        self.auth(self.checker)
         posted = self.send("hr-payroll-release", args=[run["id"]], expected=200)
         self.assertEqual(posted["slips"], run["slips"])
         self.assertEqual(self.send("hr-payroll-release", args=[run["id"]], expected=200), posted)
@@ -163,6 +177,8 @@ class PayrollTests(TransactionTestCase):
         self.salary()
         run = self.prepare()
         self.auth(self.checker)
+        self.review_payroll(run)
+        self.auth(self.checker)
         self.send("finance-period-close", args=[self.period.pk], expected=200)
         self.send("hr-payroll-release", args=[run["id"]], expected=400)
         self.assertFalse(Journal.objects.exists())
@@ -171,6 +187,7 @@ class PayrollTests(TransactionTestCase):
     def test_simultaneous_release_creates_one_guarded_journal(self):
         self.salary()
         run = self.prepare()
+        self.review_payroll(run)
         barrier = Barrier(2)
 
         def worker(_):

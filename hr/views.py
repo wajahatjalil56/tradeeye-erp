@@ -182,6 +182,11 @@ class Payrolls(viewsets.ReadOnlyModelViewSet):
         return Response(self.get_serializer(run).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"])
+    def review(self, request, pk=None):
+        services.require(request.user, request.tenant, "payroll_read")
+        return Response(self.get_serializer(services.review_payroll(request.user, request.tenant, pk)).data)
+
+    @action(detail=True, methods=["post"])
     def release(self, request, pk=None):
         services.require(request.user, request.tenant, "payroll_read")
         return Response(self.get_serializer(services.release(request.user, request.tenant, pk)).data)

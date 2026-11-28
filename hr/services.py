@@ -39,6 +39,9 @@ def approve_leave(user, tenant, pk):
         employee_id=leave.employee_id, approved=True, start__lte=leave.end, end__gte=leave.start,
     ).exists():
         raise ValidationError("Overlapping approved leave")
+    from .advanced import record_leave_consumption
+
+    record_leave_consumption(leave, user)
     leave.approved = True
     leave.checker = user
     leave.save(update_fields=["approved", "checker"])
@@ -79,24 +82,41 @@ def prepare(user, tenant, entity, month, period, expense, payable, withholding):
     }
     if len(by_employee) != len(employees):
         raise ValidationError("An active employee is missing a salary version effective at the start of the month")
-    gross = sum(salary.basic + salary.allowance for salary in by_employee.values())
-    deductions = sum(salary.deduction for salary in by_employee.values())
-    rows = [{"account": expense, "debit": str(gross), "credit": "0.00"}]
-    for account, amount in ((payable, gross - deductions), (withholding, deductions)):
+    from .calculations import payroll_snapshots
+
+    snapshots, employer = payroll_snapshots(by_employee, tenant, entity, month, end)
+    gross = sum(row["basic"] + row["allowance"] for row in snapshots)
+    deductions = sum(row["deduction"] for row in snapshots)
+    rows = [{"account": expense, "debit": str(gross + employer), "credit": "0.00"}]
+    for account, amount in ((payable, gross - deductions), (withholding, deductions + employer)):
         if amount:
             rows.append({"account": account, "debit": "0.00", "credit": str(amount)})
-    if gross > Decimal("9999999999999999.99"):
+    if gross + employer > Decimal("9999999999999999.99"):
         raise ValidationError("Payroll exceeds the maximum journal entry amount")
     intent = Intent.objects.create(
         tenant=tenant, entity_id=entity, period_id=period, date=end, reference=uuid4(),
         memo="Payroll accrual", maker=user, lines=rows,
     )
-    run = Payroll.objects.create(tenant=tenant, entity_id=entity, month=month, intent=intent)
-    Payslip.objects.bulk_create([
-        Payslip(run=run, employee_id=employee, basic=salary.basic, allowance=salary.allowance, deduction=salary.deduction)
-        for employee, salary in by_employee.items()
-    ])
+    run = Payroll.objects.create(tenant=tenant, entity_id=entity, month=month, intent=intent, payable_id=payable)
+    Payslip.objects.bulk_create([Payslip(run=run, **row) for row in snapshots])
     audit(user, tenant, "payroll_prepare", run)
+    return run
+
+
+@transaction.atomic
+def review_payroll(user, tenant, pk):
+    require(user, tenant, "payroll_review")
+    run = Payroll.objects.select_for_update(no_key=True).filter(
+        tenant=tenant, entity__tenant=tenant, pk=pk,
+    ).select_related("intent").first()
+    if run is None:
+        raise NotFound("Unknown payroll")
+    if user.pk == run.intent.maker_id:
+        raise PermissionDenied("Independent payroll controller required")
+    if run.journal_id is None and run.controller_id is None:
+        run.controller = user
+        run.save(update_fields=["controller"])
+        audit(user, tenant, "payroll_review", run)
     return run
 
 

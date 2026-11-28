@@ -56,12 +56,15 @@ def post(user, tenant, intent_id, *, payroll_run_id=None, bank_batch_id=None):
     if payroll and (
         payroll.pk != payroll_run_id or payroll.tenant_id != tenant.pk or payroll.entity_id != intent.entity_id
         or not authorize(user, tenant, "hr", "payroll_release")
+        or (payroll.journal_id is None and payroll.controller_id is None)
+        or user.pk == payroll.controller_id
     ):
         raise PermissionDenied("Payroll must be posted through payroll release")
     bank = BankBatch.objects.select_related("run").filter(intent=intent).first()
     if bank and (
         bank.pk != bank_batch_id or bank.run.tenant_id != tenant.pk or bank.run.entity_id != intent.entity_id
         or not authorize(user, tenant, "hr", "bank_settle") or bank.controller_id is None
+        or (bank.journal_id is None and not bank.evidence)
         or user.pk in {bank.controller_id, intent.maker_id}
     ):
         raise PermissionDenied("Reviewed bank settlement requires an independent signatory")

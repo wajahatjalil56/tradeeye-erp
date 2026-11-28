@@ -18,9 +18,9 @@ ZERO = Decimal("0.00")
 KINDS = {
     "hire", "exit", "requisition", "candidate", "shift", "overtime", "leave_credit",
     "leave_debit", "attendance_correction", "statutory_rule", "appraisal", "course",
-    "training", "grievance", "payroll_audit",
+    "training", "grievance", "payroll_audit", "overtime_rule",
 }
-SENSITIVE = {"statutory_rule", "payroll_audit", "grievance", "appraisal"}
+SENSITIVE = {"statutory_rule", "payroll_audit", "grievance", "appraisal", "overtime_rule"}
 EMPLOYEE_REQUIRED = {
     "hire", "exit", "shift", "overtime", "leave_credit", "leave_debit",
     "attendance_correction", "appraisal", "training",
@@ -61,6 +61,11 @@ def record(user, tenant, entity, kind, key, day, payload, employee=None):
         raise ValidationError("Employee required")
     if kind in LEAVE_KINDS | {"overtime"} and money(payload.get("units")) <= ZERO:
         raise ValidationError("Positive units required")
+    from .workflows import validate_payload
+
+    validate_payload(kind, payload, day)
+    if kind in LEAVE_KINDS and key.startswith("legacy-leave:"):
+        raise ValidationError("Reserved leave reference")
     if kind == "statutory_rule":
         if (
             payload.get("scheme") not in SCHEMES or not isinstance(payload.get("authority"), str)
@@ -68,6 +73,10 @@ def record(user, tenant, entity, kind, key, day, payload, employee=None):
         ):
             raise ValidationError("Supply a scheme and policy reference for the legal entity")
         contribution(0, payload.get("rate"), payload.get("cap"))
+        if "payroll_mode" in payload:
+            if payload["payroll_mode"] != "synthetic" or payload.get("basis") not in {"basic", "gross"}:
+                raise ValidationError("Payroll rules require synthetic mode and a calculation basis")
+            contribution(0, payload.get("employer_rate", 0), payload.get("cap"))
     obj, created = HRRecord.objects.get_or_create(
         tenant=tenant, entity_id=entity, kind=kind, key=key,
         defaults={"day": day, "payload": payload, "employee_id": employee, "maker": user},
@@ -126,11 +135,14 @@ def approve(user, tenant, pk):
                 raise ValidationError("Lifecycle changes must take effect today")
             employee.active = obj.kind == "hire"
             employee.save(update_fields=["active"])
-    if obj.kind == "statutory_rule":
+    from .workflows import verify_approval
+
+    verify_approval(obj)
+    if obj.kind in {"statutory_rule", "overtime_rule"}:
         LegalEntity.objects.select_for_update(no_key=True).get(pk=obj.entity_id, tenant=tenant)
         if HRRecord.objects.filter(
             tenant=tenant, entity_id=obj.entity_id, kind=obj.kind, day=obj.day,
-            payload__scheme=obj.payload["scheme"], checker__isnull=False,
+            checker__isnull=False, **({"payload__scheme": obj.payload["scheme"]} if obj.kind == "statutory_rule" else {}),
         ).exists():
             raise ValidationError("A rule is already approved for this scheme and effective date")
     obj.checker = user
@@ -162,7 +174,8 @@ def run_payable(run):
     if net == ZERO:
         return net, None
     # Increment 1 writes net pay as the first credit. Verify the actual guarded GL line.
-    payable = run.journal.entries.filter(credit__gt=ZERO).order_by("pk").first()
+    credits = run.journal.entries.filter(credit__gt=ZERO)
+    payable = credits.filter(account_id=run.payable_id).first() if run.payable_id else credits.order_by("pk").first()
     if payable is None or payable.credit != net or not Account.objects.filter(
         pk=payable.account_id, tenant_id=run.tenant_id, entity_id=run.entity_id, kind="liability",
     ).exists():
@@ -273,3 +286,75 @@ def kpis(user, tenant, entity, day):
         "active_employees": Employee.objects.filter(tenant=tenant, entity_id=entity, active=True).count(),
         "approved_records": {row["kind"]: row["total"] for row in breakdown},
     }
+
+def record_leave_consumption(leave, user):
+    employee = leave.employee
+    if not leave_entries(employee).exists():
+        raise ValidationError("An approved leave entitlement is required")
+    debit = HRRecord(
+        tenant_id=employee.tenant_id, entity_id=employee.entity_id, employee=employee,
+        kind="leave_debit", key=f"legacy-leave:{leave.pk}", day=leave.start,
+        payload={"units": str((leave.end - leave.start).days + 1)}, leave=leave,
+        maker_id=leave.maker_id, checker=user,
+    )
+    validate_leave_debit(employee, debit)
+    debit.save()
+    audit(user, employee.tenant, "leave_consumption", debit)
+
+
+@transaction.atomic
+def export_batch(user, tenant, pk):
+    require(user, tenant, "bank_read")
+    batch = locked_batch(tenant, pk)
+    if batch.controller_id is None:
+        raise ValidationError("Controller review is required before export")
+    net, _ = run_payable(batch.run)
+    # Internal handoff only. An approved bank-specific file format is a separate configuration.
+    return {
+        "format": "internal-payroll-summary-v1", "batch": batch.pk, "reference": batch.reference,
+        "currency": "PKR", "amount": str(net), "payment_date": batch.intent.date,
+    }
+
+
+@transaction.atomic
+def verify_evidence(user, tenant, pk, reference, amount, evidence_id):
+    require(user, tenant, "bank_review")
+    batch = locked_batch(tenant, pk)
+    if batch.controller_id != user.pk:
+        raise PermissionDenied("The batch controller must verify payment evidence")
+    net, _ = run_payable(batch.run)
+    if reference.strip().upper() != batch.reference or amount != net or not evidence_id.strip():
+        raise ValidationError("Evidence must match the batch reference and payment amount")
+    evidence = {"reference": batch.reference, "amount": str(amount), "evidence_id": evidence_id}
+    if batch.evidence and batch.evidence != evidence:
+        raise ValidationError("Verified payment evidence cannot be replaced")
+    if not batch.evidence:
+        batch.evidence = evidence
+        batch.save(update_fields=["evidence"])
+        audit(user, tenant, "bank_evidence_verify", batch)
+    return batch
+
+
+@transaction.atomic
+def reconcile_control(user, tenant, entity, account):
+    require(user, tenant, "payroll_read")
+    control = Account.objects.select_for_update(no_key=True).filter(
+        pk=account, tenant=tenant, entity_id=entity, entity__tenant=tenant, kind="liability",
+    ).first()
+    if control is None:
+        raise NotFound("Unknown payroll liability account")
+    runs = released_runs(tenant).filter(entity_id=entity)
+    outstanding, count = ZERO, 0
+    for run in runs:
+        net, payable = run_payable(run)
+        if payable == control.pk:
+            count += 1
+            if not BankBatch.objects.filter(run=run, journal__isnull=False).exists():
+                outstanding += net
+    if not count:
+        raise ValidationError("No released payroll runs use this payable account")
+    totals = Line.objects.filter(
+        account=control, journal__tenant=tenant, journal__entity_id=entity,
+    ).aggregate(credit=Sum("credit", default=ZERO), debit=Sum("debit", default=ZERO))
+    gl = totals["credit"] - totals["debit"]
+    return {"runs": count, "outstanding": str(outstanding), "gl_outstanding": str(gl), "difference": str(outstanding - gl)}

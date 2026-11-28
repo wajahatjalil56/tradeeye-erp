@@ -104,3 +104,34 @@ class LeaveBalance(APIView):
             raise NotFound("Unknown employee")
         total = advanced.leave_balance(employee, serializer.validated_data["day"])
         return Response({"employee": pk, "balance": str(total)})
+
+
+class EvidenceInput(serializers.Serializer):
+    reference = serializers.CharField(max_length=100)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=advanced.ZERO)
+    evidence_id = serializers.CharField(max_length=100)
+
+
+class BankEvidence(APIView):
+    def post(self, request, pk):
+        data = EvidenceInput(data=request.data)
+        data.is_valid(raise_exception=True)
+        batch = advanced.verify_evidence(request.user, request.tenant, pk, **data.validated_data)
+        return Response({"id": batch.pk, "verified": True})
+
+
+class BankExport(APIView):
+    def get(self, request, pk):
+        return Response(advanced.export_batch(request.user, request.tenant, pk))
+
+
+class ControlQuery(serializers.Serializer):
+    entity = identifier()
+    account = identifier()
+
+
+class ControlReconcile(APIView):
+    def get(self, request):
+        data = ControlQuery(data=request.query_params)
+        data.is_valid(raise_exception=True)
+        return Response(advanced.reconcile_control(request.user, request.tenant, **data.validated_data))

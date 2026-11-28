@@ -68,6 +68,8 @@ class Payroll(models.Model):
     month = models.DateField()
     intent = models.OneToOneField("finance.Intent", on_delete=models.PROTECT)
     journal = models.OneToOneField("finance.Journal", on_delete=models.PROTECT, null=True)
+    payable = models.ForeignKey("finance.Account", null=True, on_delete=models.PROTECT)
+    controller = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
 
     class Meta:
         constraints = [
@@ -77,6 +79,7 @@ class Payroll(models.Model):
 
 class Payslip(models.Model):
     run = models.ForeignKey(Payroll, on_delete=models.PROTECT, related_name="slips")
+    calculation = models.JSONField(default=dict)
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT)
     basic = models.DecimalField(max_digits=14, decimal_places=2)
     allowance = models.DecimalField(max_digits=14, decimal_places=2)
@@ -96,6 +99,7 @@ class HRRecord(models.Model):
     key = models.CharField(max_length=100)
     day = models.DateField()
     payload = models.JSONField()
+    leave = models.OneToOneField(Leave, null=True, on_delete=models.PROTECT)
     maker = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
     checker = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
 
@@ -110,6 +114,7 @@ class BankBatch(models.Model):
     intent = models.OneToOneField("finance.Intent", on_delete=models.PROTECT)
     journal = models.OneToOneField("finance.Journal", null=True, on_delete=models.PROTECT)
     bank = models.ForeignKey("finance.Account", on_delete=models.PROTECT)
+    evidence = models.JSONField(default=dict)
     reference = models.CharField(max_length=100)
     controller = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
 

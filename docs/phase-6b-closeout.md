@@ -83,6 +83,17 @@ The rerun reproduced the payroll-to-GL values above for the single run, settled 
 
 The probe confirmed export access and controller-review gating, rejection of empty or mismatched evidence, and rejection of changes to verified evidence. Resubmitting identical evidence on the same batch was idempotent. Concurrent settlement retries in the HR suite produced one settlement journal. The settled synthetic run had a PKR 0.00 payroll-to-GL difference. The probe also reproduced acceptance of the same synthetic `evidence_id` on two batches with different references, each producing a settlement journal. The approved payment identifier and uniqueness scope are required before closing this gap. The bank file, its controls and the authoritative evidence workflow remain unverified.
 
+### User-supplied bank CSV sample
+
+The following synthetic sample was supplied in the Phase 6B chat on November 30, 2026. A strict Python CSV parse exited 0, found one row with six populated fields, and confirmed a decimal row sum of PKR 97,700.00. The sample has no separate batch control total. Its bank approval reference, version and effective date are pending.
+
+~~~csv
+batch_id,payment_reference,employee_code,beneficiary_account,currency,amount
+TEST-BATCH-001,TEST-PAY-001,EMP-TEST-001,TEST-ACCOUNT-001,PKR,97700.00
+~~~
+
+Confirm whether this is the bank-approved sample and provide the versioned format rules, including how to validate multi-row batches and where the bank expects control totals. The authoritative evidence workflow and payment-identifier uniqueness decision remain pending.
+
 ## November 28 verification
 
 The following Docker Compose command exited 0. Django system checks and migration drift checks passed. Focused HR ran 12 tests in 8.039 seconds. The full suite ran 107 tests in 24.294 seconds, including Phase 4B Finance and Phase 5 Warehouse.

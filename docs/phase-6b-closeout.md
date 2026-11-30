@@ -94,6 +94,14 @@ TEST-BATCH-001,TEST-PAY-001,EMP-TEST-001,TEST-ACCOUNT-001,PKR,97700.00
 
 Confirm whether this is the bank-approved sample and provide the versioned format rules, including how to validate multi-row batches and where the bank expects control totals. The authoritative evidence workflow and payment-identifier uniqueness decision remain pending.
 
+### User-supplied simulated bank confirmation
+
+The November 30, 2026 chat supplied source `SIMULATED_BANK_CONFIRMATION`, evidence ID `TEST-BANK-TXN-001`, status `SIMULATED_DEBIT_CONFIRMED`, and controller review label `TEST_REVIEW_PASSED`. The confirmation matched CSV batch `TEST-BATCH-001`, payment reference `TEST-PAY-001`, currency PKR, and amount 97,700.00. The source is simulated. Its bank approval reference, version and effective date were not supplied.
+
+The current workflow was exercised on a disposable PostgreSQL 17 database using the supplied reference, amount and evidence ID. The fixture matched the external batch ID and currency to the CSV before calling the API. A controller performed the application review and evidence verification. The status and review labels were fixture metadata. The workflow rejected a wrong reference and a one-paisa mismatch. One verification event was recorded after an identical evidence replay. Two concurrent settlement calls returned the same journal. Accrued and paid amounts were both PKR 97,700.00. Payroll and GL outstanding were both PKR 0.00 and the difference was PKR 0.00.
+
+Compose database startup, `python manage.py migrate --noinput`, the fixture piped into `docker compose run --rm -T --no-deps api python manage.py shell`, and database cleanup each exited 0. Bank acceptance still requires the approved export and control rules, confirmation source and review procedure, and unique payment identifier and scope. Statutory acceptance remains pending.
+
 ## November 28 verification
 
 The following Docker Compose command exited 0. Django system checks and migration drift checks passed. Focused HR ran 12 tests in 8.039 seconds. The full suite ran 107 tests in 24.294 seconds, including Phase 4B Finance and Phase 5 Warehouse.

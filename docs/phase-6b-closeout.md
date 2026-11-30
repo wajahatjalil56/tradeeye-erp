@@ -55,6 +55,34 @@ The final HR status showed all four migrations applied and the final migration p
 
 The statutory and overtime fixture posted PKR 133.00 in debits, balanced by PKR 114.00 net pay and PKR 19.00 in deductions and employer contributions.
 
+## Acceptance input search and independent rerun
+
+On November 30, 2026, the project files, local refs and Downloads were checked for approved inputs. `TradeEye_ERP_Phase_6B.md` in Downloads describes illustrative statutory logic and the bank settlement workflow. The downloaded enterprise blueprint and architecture documents describe requirements. The repository closeout records development fixtures and an internal bank handoff. No Finance/HR-approved statutory rules or bank-approved export and evidence specification were found in those sources, so no approved source, version or effective date could be recorded for either gate.
+
+- **Statutory input required.** Finance/HR approval reference, rule versions and effective dates for income tax, EOBI and social security. Supply applicability, included and excluded earnings, calculation bases and periods, annualization where applicable, rates or slabs, thresholds and caps, employee and employer shares, rounding, and approved expected payroll and GL results for boundary cases and rule changes.
+- **Bank input required.** The bank-approved versioned export layout and effective date, mandatory beneficiary and payment fields, row and batch controls, file and delivery format, and approved sample or validator. Supply the authoritative evidence source, matching fields and tolerances, which field uniquely identifies a payment, the scope of that uniqueness, controller verification steps, and approved example outcomes. A statement ID may identify a document with multiple payments. The specification must identify the payment within that source.
+
+The source tree came from `a13ae2b8b633b27ccc101fbaab7f52158e89b7fc`, which differs from the tested code checkpoint only in this closeout. The rerun used tracked files, synthetic fixtures and disposable PostgreSQL 17. No migrations changed in this follow-up. The Increment 1 upgrade evidence above applies to the same migration set.
+
+| Command | Exit | Observed result |
+| --- | --- | --- |
+| `docker compose -p <project> build api` | 0 | API image built |
+| `docker compose -p <project> up --wait db` | 0 | Disposable PostgreSQL ready |
+| `python manage.py check` | 0 | 0 system check issues |
+| `python manage.py makemigrations --check --dry-run` | 0 | No changes detected |
+| `python manage.py migrate --noinput` | 0 | Fresh schema applied through HR `0004` |
+| `python manage.py migrate --check` | 0 | All migrations applied |
+| `python manage.py migrate --plan` | 0 | No planned migration operations |
+| `python manage.py test hr --verbosity 2` | 0 | 12 passed in 9.577 s, 0 failed, 0 skipped |
+| `python manage.py test --verbosity 2` | 0 | 107 passed in 40.821 s, 0 failed, 0 skipped |
+| `docker compose -p <project> down --volumes` | 0 | Disposable database removed |
+
+Each Django command ran through `docker compose -p <project> run --rm --no-deps api`. The evidence probe used a second disposable project with the same API image. Its PostgreSQL startup, fresh migration, synthetic fixture piped into `docker compose -p <probe-project> -f compose.yaml -f <image-override> run --rm -T --no-deps api python manage.py shell`, and volume cleanup each exited 0. The probe exit code confirms successful execution and reproduction of the behavior below.
+
+The rerun reproduced the payroll-to-GL values above for the single run, settled run, two-run control account and deliberate discrepancy. The synthetic statutory and overtime journal balanced at PKR 133.00, with PKR 114.00 net pay and PKR 19.00 in deductions and employer contributions. The stored calculation snapshot was preserved after a later synthetic rule was approved. Statutory liabilities under approved rules remain unverified.
+
+The probe confirmed export access and controller-review gating, rejection of empty or mismatched evidence, and rejection of changes to verified evidence. Resubmitting identical evidence on the same batch was idempotent. Concurrent settlement retries in the HR suite produced one settlement journal. The settled synthetic run had a PKR 0.00 payroll-to-GL difference. The probe also reproduced acceptance of the same synthetic `evidence_id` on two batches with different references, each producing a settlement journal. The approved payment identifier and uniqueness scope are required before closing this gap. The bank file, its controls and the authoritative evidence workflow remain unverified.
+
 ## November 28 verification
 
 The following Docker Compose command exited 0. Django system checks and migration drift checks passed. Focused HR ran 12 tests in 8.039 seconds. The full suite ran 107 tests in 24.294 seconds, including Phase 4B Finance and Phase 5 Warehouse.

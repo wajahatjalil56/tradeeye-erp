@@ -2,7 +2,7 @@ from decimal import Decimal
 
 from rest_framework.exceptions import ValidationError
 
-from .advanced import SCHEMES, ZERO, contribution, money
+from .advanced import SCHEMES, ZERO, money, rule_contribution
 from .models import HRRecord
 
 
@@ -36,8 +36,8 @@ def payroll_snapshots(salaries, tenant, entity, month, end):
         for scheme in sorted(SCHEMES & rules.keys()):
             rule = rules[scheme]
             base = salary.basic if rule.payload["basis"] == "basic" else gross
-            employee_share = contribution(base, rule.payload["rate"], rule.payload.get("cap"))
-            employer_share = contribution(base, rule.payload.get("employer_rate", 0), rule.payload.get("cap"))
+            employee_share = rule_contribution(base, rule.payload["rate"], rule.payload)
+            employer_share = rule_contribution(base, rule.payload.get("employer_rate", 0), rule.payload)
             deduction += employee_share
             employer_total += employer_share
             calculation["statutory"][scheme] = {

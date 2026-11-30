@@ -1,10 +1,12 @@
 from django.db import IntegrityError
+from django.http import HttpResponse
 from rest_framework import serializers, status
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from . import advanced
+from .bank_export import TEST_FORMAT
 from .models import Employee
 from .services import require
 from .views import identifier
@@ -122,6 +124,13 @@ class BankEvidence(APIView):
 
 class BankExport(APIView):
     def get(self, request, pk):
+        if request.query_params.get("layout") == TEST_FORMAT:
+            content, count, total = advanced.export_batch(request.user, request.tenant, pk, test_csv=True)
+            response = HttpResponse(content, content_type="text/csv; charset=utf-8")
+            response["Content-Disposition"] = f'attachment; filename="{TEST_FORMAT}-{pk}.csv"'
+            response["X-Record-Count"] = str(count)
+            response["X-Batch-Total"] = str(total)
+            return response
         return Response(advanced.export_batch(request.user, request.tenant, pk))
 
 

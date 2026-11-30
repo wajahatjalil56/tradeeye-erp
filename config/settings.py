@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from django.core.exceptions import ImproperlyConfigured
@@ -14,6 +15,8 @@ TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates", "DIR
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": os.environ.get("POSTGRES_DB", "tradeeye"), "USER": os.environ.get("POSTGRES_USER", "tradeeye"), "PASSWORD": os.environ.get("POSTGRES_PASSWORD", ""), "HOST": os.environ.get("POSTGRES_HOST", "db"), "PORT": os.environ.get("POSTGRES_PORT", "5432"), "CONN_MAX_AGE": 0}}
+HR_BANK_EVIDENCE_ACCOUNTS = json.loads(os.environ.get("HR_BANK_EVIDENCE_ACCOUNTS", "{}"))
+HR_TEST_BANK_BENEFICIARIES = json.loads(os.environ.get("HR_TEST_BANK_BENEFICIARIES", "{}"))
 AUTH_PASSWORD_VALIDATORS = [{"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"}, {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator", "OPTIONS": {"min_length": 12}}, {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"}, {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"}]
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.Argon2PasswordHasher"]
 LANGUAGE_CODE = "en-us"

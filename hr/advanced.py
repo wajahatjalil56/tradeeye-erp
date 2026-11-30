@@ -10,7 +10,9 @@ from finance.models import Account, Intent, Line, Period
 from finance.services import post
 from identity.models import LegalEntity
 
-from .models import BankBatch, Employee, HRRecord, Payroll
+from .bank_evidence import check_legacy_claims, claim_evidence, evidence_key
+from .bank_export import export_test_csv
+from .models import BankBatch, BankEvidenceClaim, Employee, HRRecord, Payroll
 from .services import audit, require
 
 
@@ -48,6 +50,13 @@ def contribution(base, rate, cap=None):
     return (amount * percent / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def rule_contribution(base, rate, payload):
+    base = money(base)
+    if "threshold" in payload and base < money(payload["threshold"]):
+        return ZERO
+    return contribution(base, rate, payload.get("cap"))
+
+
 @transaction.atomic
 def record(user, tenant, entity, kind, key, day, payload, employee=None):
     if kind not in KINDS or not key or len(key) > 100 or not isinstance(payload, dict):
@@ -77,6 +86,10 @@ def record(user, tenant, entity, kind, key, day, payload, employee=None):
             if payload["payroll_mode"] != "synthetic" or payload.get("basis") not in {"basic", "gross"}:
                 raise ValidationError("Payroll rules require synthetic mode and a calculation basis")
             contribution(0, payload.get("employer_rate", 0), payload.get("cap"))
+        if "threshold" in payload:
+            if payload.get("payroll_mode") != "synthetic":
+                raise ValidationError("A threshold requires synthetic mode")
+            money(payload["threshold"])
     obj, created = HRRecord.objects.get_or_create(
         tenant=tenant, entity_id=entity, kind=kind, key=key,
         defaults={"day": day, "payload": payload, "employee_id": employee, "maker": user},
@@ -159,7 +172,7 @@ def estimate(user, tenant, entity, scheme, day, base):
     ).order_by("-day").first()
     if rule is None:
         raise ValidationError("No approved rule effective on this date")
-    amount = contribution(base, rule.payload["rate"], rule.payload.get("cap"))
+    amount = rule_contribution(base, rule.payload["rate"], rule.payload)
     return {"rule": rule.pk, "amount": str(amount)}
 
 
@@ -246,6 +259,11 @@ def review_batch(user, tenant, pk):
 def settle(user, tenant, pk):
     require(user, tenant, "bank_settle")
     batch = locked_batch(tenant, pk)
+    if batch.journal_id is None:
+        key = batch.evidence.get("payment_key")
+        if not key:
+            raise PermissionDenied("Controller verification with a configured payment evidence key is required")
+        claim_evidence(batch, key)
     journal = post(user, tenant, batch.intent_id, bank_batch_id=batch.pk)
     if batch.journal_id is None:
         batch.journal = journal
@@ -303,13 +321,14 @@ def record_leave_consumption(leave, user):
 
 
 @transaction.atomic
-def export_batch(user, tenant, pk):
+def export_batch(user, tenant, pk, *, test_csv=False):
     require(user, tenant, "bank_read")
     batch = locked_batch(tenant, pk)
     if batch.controller_id is None:
         raise ValidationError("Controller review is required before export")
     net, _ = run_payable(batch.run)
-    # Internal handoff only. An approved bank-specific file format is a separate configuration.
+    if test_csv:
+        return export_test_csv(batch, net)
     return {
         "format": "internal-payroll-summary-v1", "batch": batch.pk, "reference": batch.reference,
         "currency": "PKR", "amount": str(net), "payment_date": batch.intent.date,
@@ -323,12 +342,26 @@ def verify_evidence(user, tenant, pk, reference, amount, evidence_id):
     if batch.controller_id != user.pk:
         raise PermissionDenied("The batch controller must verify payment evidence")
     net, _ = run_payable(batch.run)
-    if reference.strip().upper() != batch.reference or amount != net or not evidence_id.strip():
+    evidence_id = evidence_id.strip()
+    if reference.strip().upper() != batch.reference or amount != net or not 0 < len(evidence_id) <= 100:
         raise ValidationError("Evidence must match the batch reference and payment amount")
-    evidence = {"reference": batch.reference, "amount": str(amount), "evidence_id": evidence_id}
-    if batch.evidence and batch.evidence != evidence:
+    evidence = {"reference": batch.reference, "amount": str(net), "evidence_id": evidence_id}
+    if batch.journal_id is not None and all(batch.evidence.get(field) == value for field, value in evidence.items()):
+        return batch
+    old_key = batch.evidence.get("payment_key")
+    if old_key and batch.evidence.get("evidence_id") == evidence_id:
+        key = old_key
+    else:
+        key = evidence_key(batch.bank_id, evidence_id)
+    check_legacy_claims(batch, key)
+    if BankEvidenceClaim.objects.filter(**key).exclude(batch=batch).exists():
+        raise ValidationError("Payment evidence is already claimed by another batch")
+    if batch.journal_id is not None or (
+        old_key and old_key != key and not BankEvidenceClaim.objects.filter(**old_key).exclude(batch=batch).exists()
+    ):
         raise ValidationError("Verified payment evidence cannot be replaced")
-    if not batch.evidence:
+    evidence["payment_key"] = key
+    if batch.evidence != evidence:
         batch.evidence = evidence
         batch.save(update_fields=["evidence"])
         audit(user, tenant, "bank_evidence_verify", batch)

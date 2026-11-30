@@ -122,3 +122,15 @@ class BankBatch(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["bank", "reference"], name="hr6b_bank_ref"),
         ]
+
+
+class BankEvidenceClaim(models.Model):
+    batch = models.OneToOneField(BankBatch, on_delete=models.PROTECT, related_name="evidence_claim")
+    provider = models.CharField(max_length=100)
+    debit_account = models.CharField(max_length=100)
+    payment_id = models.CharField(max_length=100)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["provider", "debit_account", "payment_id"], name="hr_evidence_payment_key"),
+        ]

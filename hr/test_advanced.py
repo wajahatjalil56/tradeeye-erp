@@ -1,17 +1,24 @@
+import csv
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from decimal import Decimal
+from io import StringIO
 from threading import Barrier
+from unittest.mock import patch
 
+from django.core.management import call_command
 from django.db import close_old_connections, connections
+from django.test import override_settings
+from django.urls import reverse
 from django.utils import timezone
 from django.test import TransactionTestCase
 from rest_framework.exceptions import ValidationError
 
-from finance.models import Journal
+from finance.models import Journal, Period
 from identity.models import AuditEvent, LegalEntity, Tenant
 
 from . import advanced, tests
-from .models import BankBatch
+from .models import BankBatch, BankEvidenceClaim, Payslip
 
 
 class AdvancedTests(TransactionTestCase):
@@ -36,6 +43,9 @@ class AdvancedTests(TransactionTestCase):
         self.signer = self.user(self.tenant, "signatory", hr=("bank_settle", "payroll_read"),
                                 finance=("read", "post"))
         self.bank = self.account_for_bank()
+        self.evidence_scope = {"provider": "TEST-PROVIDER", "debit_account": "TEST-DEBIT"}
+        self.evidence_accounts = {str(self.bank.pk): self.evidence_scope}
+        self.enterContext(override_settings(HR_BANK_EVIDENCE_ACCOUNTS=self.evidence_accounts))
 
     def account_for_bank(self):
         from finance.models import Account
@@ -124,7 +134,11 @@ class AdvancedTests(TransactionTestCase):
     def released(self):
         self.auth(self.maker)
         self.salary()
-        run = self.prepare()
+        return self.release_prepared()
+
+    def release_prepared(self, **overrides):
+        self.auth(self.maker)
+        run = self.prepare(**overrides)
         self.review_payroll(run)
         self.auth(self.checker)
         return self.send("hr-payroll-release", args=[run["id"]], expected=200)
@@ -134,6 +148,25 @@ class AdvancedTests(TransactionTestCase):
             "run_id": run["id"], "period_id": self.period.pk, "bank_id": self.bank.pk,
             "day": "2026-01-31", "reference": "SYNTHETIC-EXTERNAL-1",
         }
+
+    def reviewed_batch(self, run, **overrides):
+        self.auth(self.writer)
+        batch = self.send("hr-bank-prepare", {**self.batch_input(run), **overrides})["id"]
+        self.auth(self.reviewer)
+        self.send("hr-bank-review", args=[batch], expected=200)
+        return batch
+
+    def february(self):
+        return Period.objects.create(tenant=self.tenant, entity=self.entity,
+                                     start=date(2026, 2, 1), end=date(2026, 2, 28))
+
+    def second_batch(self, **overrides):
+        period = self.february()
+        run = self.release_prepared(month="2026-02-01", period=period.pk)
+        batch = self.reviewed_batch(
+            run, period_id=period.pk, day="2026-02-28", reference="SYNTHETIC-EXTERNAL-2", **overrides,
+        )
+        return run, batch
 
     def test_bank_settlement_reconciliation_and_access(self):
         run = self.released()
@@ -150,7 +183,11 @@ class AdvancedTests(TransactionTestCase):
         self.send("hr-bank-review", args=[batch["id"]], expected=200)
         self.assertEqual(self.get("hr-bank-export", args=[batch["id"]])["amount"], "110.00")
         self.send("hr-bank-evidence", {**self.evidence(), "amount": "109.00"}, args=[batch["id"]], expected=400)
-        self.send("hr-bank-evidence", self.evidence(), args=[batch["id"]], expected=200)
+        self.send("hr-bank-evidence", {**self.evidence(), "reference": "WRONG"}, args=[batch["id"]], expected=400)
+        verified = self.send("hr-bank-evidence", self.evidence(), args=[batch["id"]], expected=200)
+        self.assertEqual(self.send("hr-bank-evidence", self.evidence(), args=[batch["id"]], expected=200), verified)
+        self.assertEqual(AuditEvent.objects.filter(action="hr.bank_evidence_verify").count(), 1)
+        self.assertFalse(BankEvidenceClaim.objects.exists())
         self.send("hr-bank-settle", args=[batch["id"]], expected=403)
         self.auth(self.finance)
         intent = BankBatch.objects.get(pk=batch["id"]).intent_id
@@ -164,6 +201,7 @@ class AdvancedTests(TransactionTestCase):
         self.assertEqual(after, {"net": "110.00", "accrual": "110.00", "paid": "110.00",
                                  "outstanding": "0.00", "gl_outstanding": "0.00", "difference": "0.00"})
         self.assertEqual(Journal.objects.count(), 2)
+        self.assertEqual(BankEvidenceClaim.objects.get().batch_id, batch["id"])
         self.auth(self.finance)
         self.send("finance-journal-reverse", args=[settled["journal"]], expected=400)
         other = Tenant.objects.create(name="Foreign", slug="foreign-advanced")
@@ -175,6 +213,99 @@ class AdvancedTests(TransactionTestCase):
 
     def evidence(self):
         return {"reference": "SYNTHETIC-EXTERNAL-1", "amount": "110.00", "evidence_id": "SYNTHETIC-STATEMENT"}
+
+    def test_settled_evidence_cannot_be_reused_with_another_reference_or_ledger_alias(self):
+        first = self.reviewed_batch(self.released())
+        self.send("hr-bank-evidence", self.evidence(), args=[first], expected=200)
+        self.auth(self.signer)
+        posted = self.send("hr-bank-settle", args=[first], expected=200)
+        alias = type(self.bank).objects.create(tenant=self.tenant, entity=self.entity,
+                                               kind="asset", code="ALIAS", name="Synthetic alias")
+        self.evidence_accounts[str(alias.pk)] = self.evidence_scope
+        run, second = self.second_batch(bank_id=alias.pk)
+        self.send("hr-bank-evidence", {**self.evidence(), "reference": "SYNTHETIC-EXTERNAL-2"},
+                  args=[second], expected=400)
+        self.auth(self.signer)
+        self.send("hr-bank-settle", args=[second], expected=403)
+        second_batch = BankBatch.objects.get(pk=second)
+        self.assertIsNone(second_batch.journal_id)
+        self.assertFalse(Journal.objects.filter(intent_id=second_batch.intent_id).exists())
+        self.assertEqual(BankBatch.objects.get(pk=first).journal_id, posted["journal"])
+        self.assertEqual(self.get("hr-payroll-reconcile", args=[run["id"]]), {
+            "net": "110.00", "accrual": "110.00", "paid": "0.00",
+            "outstanding": "110.00", "gl_outstanding": "110.00", "difference": "0.00",
+        })
+
+    def test_simultaneous_cross_batch_claims_allow_one_settlement(self):
+        first = self.reviewed_batch(self.released())
+        self.send("hr-bank-evidence", self.evidence(), args=[first], expected=200)
+        _, second = self.second_batch()
+        self.send("hr-bank-evidence", {**self.evidence(), "reference": "SYNTHETIC-EXTERNAL-2"},
+                  args=[second], expected=200)
+
+        def settle(batch):
+            try:
+                return advanced.settle(self.signer, self.tenant, batch).journal_id
+            except ValidationError as error:
+                self.assertIn("claimed by another batch", str(error))
+                return None
+
+        journals = self.parallel(settle, [first, second])
+        winner, = [batch for batch, journal in zip([first, second], journals) if journal is not None]
+        loser, = {first, second} - {winner}
+        self.assertEqual(BankEvidenceClaim.objects.get().batch_id, winner)
+        rejected = BankBatch.objects.get(pk=loser)
+        self.assertIsNone(rejected.journal_id)
+        self.assertFalse(Journal.objects.filter(intent_id=rejected.intent_id).exists())
+        self.assertEqual(AuditEvent.objects.filter(action="hr.bank_settle").count(), 1)
+        self.auth(self.reviewer)
+        self.send("hr-bank-evidence", {**self.evidence(), "reference": rejected.reference, "evidence_id": "CORRECTED"},
+                  args=[loser], expected=200)
+        self.auth(self.signer)
+        self.send("hr-bank-settle", args=[loser], expected=200)
+
+    def test_settlement_failure_rolls_back_claim_and_journal(self):
+        batch_id = self.reviewed_batch(self.released())
+        self.send("hr-bank-evidence", self.evidence(), args=[batch_id], expected=200)
+        batch = BankBatch.objects.get(pk=batch_id)
+        original_post = advanced.post
+
+        def fail_after_post(*args, **kwargs):
+            journal = original_post(*args, **kwargs)
+            self.assertEqual(journal.intent_id, batch.intent_id)
+            raise ValidationError("Synthetic posting failure")
+
+        self.auth(self.signer)
+        with patch("hr.advanced.post", side_effect=fail_after_post):
+            self.send("hr-bank-settle", args=[batch_id], expected=400)
+        self.assertFalse(BankEvidenceClaim.objects.exists())
+        self.assertFalse(Journal.objects.filter(intent_id=batch.intent_id).exists())
+        batch.refresh_from_db()
+        self.assertIsNone(batch.journal_id)
+        self.assertTrue(batch.evidence)
+        self.send("hr-bank-settle", args=[batch_id], expected=200)
+        self.assertEqual(BankEvidenceClaim.objects.get().batch_id, batch_id)
+
+    def test_legacy_duplicate_report_preserves_posted_journal_and_blocks_reuse(self):
+        first = self.reviewed_batch(self.released())
+        self.send("hr-bank-evidence", self.evidence(), args=[first], expected=200)
+        self.auth(self.signer)
+        posted = self.send("hr-bank-settle", args=[first], expected=200)
+        BankEvidenceClaim.objects.filter(batch_id=first).delete()
+        BankBatch.objects.filter(pk=first).update(evidence=self.evidence())
+        _, second = self.second_batch()
+        evidence = {**self.evidence(), "reference": "SYNTHETIC-EXTERNAL-2"}
+        BankBatch.objects.filter(pk=second).update(evidence=evidence)
+        output = StringIO()
+        call_command("report_bank_evidence_duplicates", stdout=output)
+        self.assertIn(f"Duplicate evidence: batch={first} journal={posted['journal']}, batch={second} journal=unposted",
+                      output.getvalue())
+        self.assertNotIn(evidence["evidence_id"], output.getvalue())
+        self.send("hr-bank-evidence", evidence, args=[second], expected=400)
+        self.auth(self.signer)
+        self.send("hr-bank-settle", args=[second], expected=403)
+        self.assertEqual(self.send("hr-bank-settle", args=[first], expected=200), posted)
+        self.assertTrue(Journal.objects.filter(pk=posted["journal"]).exists())
 
     def test_concurrent_batch_preparation_review_and_settlement(self):
         run = self.released()
@@ -199,6 +330,92 @@ class AdvancedTests(TransactionTestCase):
         self.assertEqual(AuditEvent.objects.filter(action="hr.bank_settle").count(), 1)
         self.assertEqual(Journal.objects.count(), 2)
 
+    def test_test_csv_export_reconciles_multiple_payment_rows(self):
+        self.auth(self.maker)
+        second_employee = self.send("hr-employee-list", self.employee_data(code="E-2"))["id"]
+        self.send("hr-salary-list", {
+            "employee": second_employee, "effective": "2026-01-01", "basic": "51.26",
+            "allowance": "2.05", "deduction": "1.00",
+        })
+        batch = self.reviewed_batch(self.released())
+        route = reverse("hr-bank-export", args=[batch])
+        query = {"layout": "TEST-CSV-v1"}
+        self.get("hr-bank-export", args=[batch], expected=400, **query)
+        accounts = {str(self.employee): "TEST-ACCOUNT-001", str(second_employee): "TEST-ACCOUNT-002"}
+        with override_settings(HR_TEST_BANK_BENEFICIARIES=accounts):
+            self.auth(self.writer)
+            self.get("hr-bank-export", args=[batch], expected=403, **query)
+            self.auth(self.reviewer)
+            response = self.client.get(route, query)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "text/csv; charset=utf-8")
+        reader = csv.DictReader(StringIO(response.content.decode("utf-8")), strict=True)
+        self.assertEqual(reader.fieldnames, [
+            "batch_id", "payment_reference", "employee_code", "beneficiary_account", "currency", "amount",
+        ])
+        rows = list(reader)
+        self.assertEqual(
+            [(row["batch_id"], row["payment_reference"], row["employee_code"], row["beneficiary_account"],
+              row["currency"], row["amount"]) for row in rows],
+            [
+                (f"TEST-BATCH-{batch}", "SYNTHETIC-EXTERNAL-1-1", "E-1", "TEST-ACCOUNT-001", "PKR", "110.00"),
+                (f"TEST-BATCH-{batch}", "SYNTHETIC-EXTERNAL-1-2", "E-2", "TEST-ACCOUNT-002", "PKR", "52.31"),
+            ],
+        )
+        self.assertEqual(int(response["X-Record-Count"]), len(rows))
+        self.assertEqual(Decimal(response["X-Batch-Total"]), sum(Decimal(row["amount"]) for row in rows))
+        self.assertEqual(response["X-Batch-Total"], "162.31")
+
+    def test_synthetic_statutory_threshold_rounding_rule_change_and_settlement(self):
+        self.auth(self.maker)
+        self.salary(basic="100000.00", allowance="0.00", deduction="0.00")
+        rules = {
+            "income_tax": {"threshold": "100000.00", "rate": "1.00"},
+            "EOBI": {"cap": "50000.00", "rate": "1.00", "employer_rate": "3.00"},
+            "social_security": {"cap": "40000.00", "rate": "2.00", "employer_rate": "5.00"},
+        }
+        scope = {"authority": "Synthetic fixture only", "payroll_mode": "synthetic", "basis": "basic"}
+        for scheme, rule in rules.items():
+            self.approve(self.record("statutory_rule", scheme, {**scope, **rule, "scheme": scheme}, day=date(2026, 1, 1)))
+        for base, expected in (("99999.99", "0.00"), ("100000.00", "1000.00"), ("100000.50", "1000.01")):
+            amount = advanced.estimate(self.reviewer, self.tenant, self.entity.pk, "income_tax", date(2026, 1, 1), base)
+            self.assertEqual(amount["amount"], expected)
+
+        january = self.release_prepared()
+        slip = Payslip.objects.get(run_id=january["id"])
+        self.assertEqual(slip.deduction, Decimal("2300.00"))
+        statutory = slip.calculation["statutory"]
+        self.assertEqual({scheme: (item["employee"], item["employer"]) for scheme, item in statutory.items()}, {
+            "income_tax": ("1000.00", "0.00"), "EOBI": ("500.00", "1500.00"),
+            "social_security": ("800.00", "2000.00"),
+        })
+        accrual = Journal.objects.get(pk=january["journal"])
+        self.assertEqual({row.account_id: (str(row.debit), str(row.credit)) for row in accrual.entries.all()}, {
+            self.expense.pk: ("103500.00", "0.00"), self.payable.pk: ("0.00", "97700.00"),
+            self.withholding.pk: ("0.00", "5800.00"),
+        })
+
+        batch = self.reviewed_batch(january)
+        self.send("hr-bank-evidence", {**self.evidence(), "amount": "97700.00"}, args=[batch], expected=200)
+        self.auth(self.signer)
+        self.send("hr-bank-settle", args=[batch], expected=200)
+        self.assertEqual(self.get("hr-payroll-reconcile", args=[january["id"]]), {
+            "net": "97700.00", "accrual": "97700.00", "paid": "97700.00",
+            "outstanding": "0.00", "gl_outstanding": "0.00", "difference": "0.00",
+        })
+        self.assertEqual(self.get("hr-control-reconcile", entity=self.entity.pk, account=self.payable.pk), {
+            "runs": 1, "outstanding": "0.00", "gl_outstanding": "0.00", "difference": "0.00",
+        })
+        self.approve(self.record("statutory_rule", "income-tax-february", {
+            **scope, **rules["income_tax"], "scheme": "income_tax", "rate": "1.50",
+        }, day=date(2026, 2, 1)))
+        february = self.release_prepared(month="2026-02-01", period=self.february().pk)
+        february_tax = Payslip.objects.get(run_id=february["id"]).calculation["statutory"]["income_tax"]
+        self.assertEqual(february_tax["employee"], "1500.00")
+        self.assertNotEqual(february_tax["rule"], statutory["income_tax"]["rule"])
+        slip.refresh_from_db()
+        self.assertEqual(slip.calculation["statutory"], statutory)
+
     def parallel(self, action, values):
         barrier = Barrier(2)
 
@@ -216,7 +433,6 @@ class AdvancedTests(TransactionTestCase):
 
     def test_statutory_and_overtime_snapshot_and_postgres_freeze(self):
         from django.db import DatabaseError, transaction
-        from .models import Payslip
 
         self.approve(self.record("overtime_rule", "OT", {"hourly_rate": "5.00"}, day=date(2026, 1, 1)))
         shift = self.record("shift", "S", {
@@ -274,7 +490,7 @@ class AdvancedTests(TransactionTestCase):
         self.assertFalse(HRRecord.objects.filter(leave_id=second["id"]).exists())
 
     def test_multi_run_gl_reconciliation_surfaces_discrepancy(self):
-        from finance.models import Intent, Period
+        from finance.models import Intent
         from finance.services import post
         from uuid import uuid4
 
@@ -286,13 +502,8 @@ class AdvancedTests(TransactionTestCase):
         self.send("hr-bank-evidence", self.evidence(), args=[batch["id"]], expected=200)
         self.auth(self.signer)
         self.send("hr-bank-settle", args=[batch["id"]], expected=200)
-        period = Period.objects.create(tenant=self.tenant, entity=self.entity,
-                                       start=date(2026, 2, 1), end=date(2026, 2, 28))
-        self.auth(self.maker)
-        second = self.prepare(month="2026-02-01", period=period.pk)
-        self.review_payroll(second)
-        self.auth(self.checker)
-        self.send("hr-payroll-release", args=[second["id"]], expected=200)
+        period = self.february()
+        self.release_prepared(month="2026-02-01", period=period.pk)
         self.auth(self.signer)
         query = {"entity": self.entity.pk, "account": self.payable.pk}
         self.assertEqual(self.get("hr-control-reconcile", **query),

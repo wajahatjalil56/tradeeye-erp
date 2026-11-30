@@ -2,7 +2,7 @@
 
 Development verification passed on November 30, 2026 using synthetic fixtures and disposable PostgreSQL 17. Business acceptance remains **Pending** on both approvals below. The sign-off tag `phase-6b-hr-payroll-verified` is pending.
 
-The final tested code and test checkpoint is `68c8a150d4c3572dd92497e72942c6aaab73dbe4`. It includes the Phase 6B implementation, HR migrations and tests added after the initial development checkpoint `26b4933282fdda01eb3e17ce9a531784144d64d3`. The Increment 1 baseline is `13e7d3c66808cdfa9cb43169f4fc1d16a13a39f7`. The working tree contained no uncommitted Phase 6B code or tests at verification.
+The baseline tested code and test checkpoint is `68c8a150d4c3572dd92497e72942c6aaab73dbe4`. It includes the Phase 6B implementation, HR migrations and tests added after the initial development checkpoint `26b4933282fdda01eb3e17ce9a531784144d64d3`. The Increment 1 baseline is `13e7d3c66808cdfa9cb43169f4fc1d16a13a39f7`. The working tree contained no uncommitted Phase 6B code or tests at verification.
 
 | Area | Verified evidence |
 | --- | --- |
@@ -81,7 +81,7 @@ Each Django command ran through `docker compose -p <project> run --rm --no-deps 
 
 The rerun reproduced the payroll-to-GL values above for the single run, settled run, two-run control account and deliberate discrepancy. The synthetic statutory and overtime journal balanced at PKR 133.00, with PKR 114.00 net pay and PKR 19.00 in deductions and employer contributions. The stored calculation snapshot was preserved after a later synthetic rule was approved. Statutory liabilities under approved rules remain unverified.
 
-The probe confirmed export access and controller-review gating, rejection of empty or mismatched evidence, and rejection of changes to verified evidence. Resubmitting identical evidence on the same batch was idempotent. Concurrent settlement retries in the HR suite produced one settlement journal. The settled synthetic run had a PKR 0.00 payroll-to-GL difference. The probe also reproduced acceptance of the same synthetic `evidence_id` on two batches with different references, each producing a settlement journal. The approved payment identifier and uniqueness scope are required before closing this gap. The bank file, its controls and the authoritative evidence workflow remain unverified.
+The probe confirmed export access and controller-review gating, rejection of empty or mismatched evidence, and rejection of changes to verified evidence. Resubmitting identical evidence on the same batch was idempotent. Concurrent settlement retries in the HR suite produced one settlement journal. The settled synthetic run had a PKR 0.00 payroll-to-GL difference. The probe also reproduced acceptance of the same synthetic `evidence_id` on two batches with different references, each producing a settlement journal. This probe preceded the cross-batch evidence fix recorded below. The approved payment identifier and uniqueness scope are still required for bank acceptance. The bank file, its controls and the authoritative evidence workflow remain unverified.
 
 ### User-supplied bank CSV sample
 
@@ -101,6 +101,45 @@ The November 30, 2026 chat supplied source `SIMULATED_BANK_CONFIRMATION`, eviden
 The current workflow was exercised on a disposable PostgreSQL 17 database using the supplied reference, amount and evidence ID. The fixture matched the external batch ID and currency to the CSV before calling the API. A controller performed the application review and evidence verification. The status and review labels were fixture metadata. The workflow rejected a wrong reference and a one-paisa mismatch. One verification event was recorded after an identical evidence replay. Two concurrent settlement calls returned the same journal. Accrued and paid amounts were both PKR 97,700.00. Payroll and GL outstanding were both PKR 0.00 and the difference was PKR 0.00.
 
 Compose database startup, `python manage.py migrate --noinput`, the fixture piped into `docker compose run --rm -T --no-deps api python manage.py shell`, and database cleanup each exited 0. Bank acceptance still requires the approved export and control rules, confirmation source and review procedure, and unique payment identifier and scope. Statutory acceptance remains pending.
+
+## Cross-batch evidence fix and synthetic verification
+
+The settlement service claims a payment in the same PostgreSQL transaction that posts its settlement journal and links it to the batch. Migration `hr.0005_bankevidenceclaim` adds a unique constraint on provider, stable debit-account identifier and payment ID. ERP batch and payment references are matched during verification. The uniqueness check spans GL account aliases mapped to the same debit account. The controller can reverify a conflicting unposted batch with a different payment ID after another batch has claimed the original key.
+
+For development, set `HR_BANK_EVIDENCE_ACCOUNTS` to a JSON object keyed by the local bank GL account ID. Example value `{"42":{"provider":"TEST-PROVIDER","debit_account":"TEST-DEBIT-001"}}`. Map aliases for the same external debit account to the same provider and debit-account strings. The controller's verification captures those configured values and the submitted bank payment ID. Identifiers are trimmed and case-sensitive. The independent signatory's successful settlement commits the claim and journal together.
+
+### Legacy evidence review
+
+Migration `0005` adds the claim table without rewriting historical evidence, batches or journals. The pre-migration rows lack an authoritative external payment namespace. The settlement gateway blocks reuse of a matching historical posted payment ID on the same account or a known alias. A matching posted ID with unresolved legacy scope requires review. Unposted legacy evidence must be verified with a configured key before settlement.
+
+`python manage.py report_bank_evidence_duplicates` reports confirmed duplicate groups and unresolved cross-account matches using batch and journal IDs. In the upgrade fixture, one duplicate group was reported for batches 1 and 2, with posted journals 4 and 5. Both journals' IDs and GL lines and both historical evidence records matched before and after migration. The configured local `tradeeye-erp` database had no HR migration records or `hr_bankbatch` table. The initial duplicate query exited 3 on the missing table and the follow-up read-only schema check exited 0. There were no Phase 6B claims to assess in that database.
+
+### Regression and reconciliation results
+
+- Batch A settled. Batch B used a different ERP reference and GL account alias for the same configured debit account. Evidence reuse was rejected, no B settlement journal posted and B's payroll and GL payable each stayed PKR 110.00.
+- Two batches staged the same key and attempted settlement concurrently. One posted. The other had no settlement journal and later settled after the controller verified a different payment ID. Identical retries on the same batch were idempotent. Wrong references and amounts were rejected. A forced error after creating a journal rolled back the claim and journal, and the subsequent retry succeeded.
+- `TEST-CSV-v1` exported two synthetic rows for PKR 110.00 and PKR 52.31. The CSV parsed against the six sample columns and the response reported record count 2 and batch total PKR 162.31. Request it with `?layout=TEST-CSV-v1` on the bank export endpoint and use `HR_TEST_BANK_BENEFICIARIES`, a JSON map from employee IDs to synthetic `TEST-` account identifiers. This test layout uses row suffixes on the ERP batch reference and carries count and total in the `X-Record-Count` and `X-Batch-Total` response headers.
+- The synthetic statutory threshold applies the capped basis at or above the qualifying amount. The threshold fixture returned PKR 0.00 just below PKR 100,000.00 and PKR 1,000.00 at the threshold. A half-paisa test rounded to PKR 1,000.01. A February rate change produced a new tax snapshot while January's posted snapshot remained intact.
+- For PKR 100,000.00 gross, the employee shares were PKR 2,300.00 and the employer shares were PKR 3,500.00. The accrual debited PKR 103,500.00 and credited PKR 97,700.00 net pay plus PKR 5,800.00 withholding and employer liabilities. After settlement, the run and the payable control account each showed payroll outstanding PKR 0.00, GL outstanding PKR 0.00 and difference PKR 0.00.
+
+### Final Docker Compose rerun
+
+The final rerun used `tradeeye-phase6b-evidence-fix-20261130-e524` and PostgreSQL 17. Each Django command used `docker compose -p <project> run --rm --no-deps api`.
+
+| Command | Exit | Result |
+| --- | --- | --- |
+| `docker compose -p <project> build api` and `docker compose -p <project> up --wait db` | 0 each | API image built and disposable database ready |
+| `python manage.py check` | 0 | 0 system check issues |
+| `python manage.py makemigrations --check --dry-run` | 0 | No changes detected |
+| `python manage.py migrate --noinput` | 0 | Fresh schema applied through HR `0005` |
+| `python manage.py migrate --check` and `python manage.py migrate --plan` | 0 each | All migrations applied and final plan empty |
+| `python manage.py test hr --verbosity 2` | 0 | 18 passed in 11.964 s, 0 failed, 0 skipped |
+| `python manage.py test --verbosity 2` | 0 | 113 passed in 29.643 s, 0 failed, 0 skipped |
+| `docker compose -p <project> down --volumes` | 0 | Disposable database removed |
+
+The initial focused and full runs each exited 1 on a threshold comparison between a string and a Decimal. Converting the base before comparison resolved the error. The final Increment 1 upgrade used `tradeeye-phase6b-evidence-upgrade-20261130-e524` and the tagged Increment 1 code at `13e7d3c66808cdfa9cb43169f4fc1d16a13a39f7`. Using the baseline, prior and final API images in sequence, the database startup, `migrate --noinput` at each schema version, fixture shell checks, `showmigrations hr`, `migrate --check`, `migrate --plan`, before-and-after comparisons and volume cleanup each exited 0. The final plan was empty with HR `0001` through `0005` applied. The Increment 1 sample kept its payroll, payslip, Finance links and leave approval. Its payroll and GL payable were both PKR 110.00 with a PKR 0.00 difference.
+
+**Final acceptance remains pending.** Bank-specific export and authoritative evidence rules and the Finance/HR-approved statutory rules and expected results still require acceptance testing. The verified sign-off tag remains pending.
 
 ## November 28 verification
 

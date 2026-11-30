@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 from rest_framework import mixins, serializers, status, viewsets
@@ -155,10 +156,14 @@ class SlipData(serializers.ModelSerializer):
 
 class PayrollData(serializers.ModelSerializer):
     slips = SlipData(many=True, read_only=True)
+    statutory_status = serializers.SerializerMethodField()
 
     class Meta:
         model = Payroll
-        fields = ["id", "entity", "month", "journal", "slips"]
+        fields = ["id", "entity", "month", "journal", "slips", "statutory_status"]
+
+    def get_statutory_status(self, obj):
+        return "synthetic_only" if settings.HR_DEMO_MODE else "unconfigured"
 
 
 class Payrolls(viewsets.ReadOnlyModelViewSet):

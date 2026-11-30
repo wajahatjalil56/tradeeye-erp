@@ -1,5 +1,6 @@
 from decimal import Decimal
 
+from django.conf import settings
 from rest_framework.exceptions import ValidationError
 
 from .advanced import SCHEMES, ZERO, money, rule_contribution
@@ -8,11 +9,13 @@ from .models import HRRecord
 
 def payroll_snapshots(salaries, tenant, entity, month, end):
     approved = HRRecord.objects.filter(tenant=tenant, entity_id=entity, checker__isnull=False)
-    rules = {
-        rule.payload["scheme"]: rule for rule in approved.filter(
-            kind="statutory_rule", day__lte=month, payload__payroll_mode="synthetic",
-        ).order_by("day", "pk")
-    }
+    rules = {}
+    if settings.HR_DEMO_MODE:
+        rules = {
+            rule.payload["scheme"]: rule for rule in approved.filter(
+                kind="statutory_rule", day__lte=month, payload__payroll_mode="synthetic",
+            ).order_by("day", "pk")
+        }
     overtime_rules = list(approved.filter(kind="overtime_rule", day__lte=end).order_by("-day", "-pk"))
     overtime = {}
     for row in approved.filter(kind="overtime", employee_id__in=salaries, day__range=(month, end)):

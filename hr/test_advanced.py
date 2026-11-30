@@ -8,19 +8,19 @@ from unittest.mock import patch
 
 from django.core.management import call_command
 from django.db import close_old_connections, connections
-from django.test import override_settings
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
-from django.test import TransactionTestCase
 from rest_framework.exceptions import ValidationError
 
 from finance.models import Journal, Period
 from identity.models import AuditEvent, LegalEntity, Tenant
 
 from . import advanced, tests
-from .models import BankBatch, BankEvidenceClaim, Payslip
+from .models import BankBatch, BankEvidenceClaim, Payroll, Payslip
 
 
+@override_settings(HR_DEMO_MODE=True)
 class AdvancedTests(TransactionTestCase):
     client_class = tests.PayrollTests.client_class
     user = tests.PayrollTests.user
@@ -213,6 +213,64 @@ class AdvancedTests(TransactionTestCase):
 
     def evidence(self):
         return {"reference": "SYNTHETIC-EXTERNAL-1", "amount": "110.00", "evidence_id": "SYNTHETIC-STATEMENT"}
+
+    def test_default_scope_flags_statutory_rules_and_blocks_payroll_posting(self):
+        payload = {
+            "scheme": "income_tax", "authority": "Synthetic fixture", "payroll_mode": "synthetic",
+            "basis": "basic", "rate": "15.00",
+        }
+        effective = date(2026, 1, 1)
+        self.approve(self.record("statutory_rule", "synthetic-approved", payload, day=effective))
+        pending = self.record("statutory_rule", "synthetic-pending", payload, day=date(2026, 2, 1))
+        with override_settings(HR_DEMO_MODE=False):
+            self.record("statutory_rule", "live-attempt", payload, day=effective, expected=403)
+            self.approve(pending, expected=403)
+            self.get("hr-statutory-estimate", expected=403, entity=self.entity.pk,
+                     scheme="income_tax", day=effective.isoformat(), base="100.00")
+            self.auth(self.maker)
+            self.salary()
+            run = self.prepare()
+            self.assertEqual(run["statutory_status"], "unconfigured")
+            self.assertEqual(run["slips"][0]["deduction"], "10.00")
+            payroll = Payroll.objects.get(pk=run["id"])
+            self.assertEqual(payroll.slips.get().calculation["statutory"], {})
+            self.review_payroll(run)
+            self.auth(self.checker)
+            denied = self.send("hr-payroll-release", args=[run["id"]], expected=403)
+            self.assertIn("Statutory payroll rules are unconfigured", denied["detail"])
+            self.assertIsNone(self.get("hr-payroll-detail", args=[run["id"]])["journal"])
+            self.assertFalse(Journal.objects.filter(intent_id=payroll.intent_id).exists())
+
+    def test_default_scope_blocks_bank_actions_even_with_synthetic_configuration(self):
+        run = self.released()
+        self.assertEqual(run["statutory_status"], "synthetic_only")
+        batch_id = self.reviewed_batch(run)
+        beneficiary = {str(self.employee): "TEST-ACCOUNT-001"}
+        with override_settings(HR_DEMO_MODE=False, HR_TEST_BANK_BENEFICIARIES=beneficiary):
+            self.auth(self.writer)
+            self.send("hr-bank-prepare", self.batch_input(run), expected=403)
+            self.auth(self.reviewer)
+            self.send("hr-bank-review", args=[batch_id], expected=403)
+            self.get("hr-bank-export", args=[batch_id], expected=403)
+            self.get("hr-bank-export", args=[batch_id], layout="TEST-CSV-v1", expected=403)
+            denied = self.send("hr-bank-evidence", self.evidence(), args=[batch_id], expected=403)
+            self.assertIn("demo mode", denied["detail"])
+        self.send("hr-bank-evidence", self.evidence(), args=[batch_id], expected=200)
+
+        with override_settings(HR_DEMO_MODE=False):
+            self.auth(self.signer)
+            self.send("hr-bank-settle", args=[batch_id], expected=403)
+            batch = BankBatch.objects.get(pk=batch_id)
+            self.assertIsNone(batch.journal_id)
+            self.assertFalse(BankEvidenceClaim.objects.filter(batch=batch).exists())
+            self.assertFalse(Journal.objects.filter(intent_id=batch.intent_id).exists())
+            self.assertEqual(self.get("hr-payroll-reconcile", args=[run["id"]]), {
+                "net": "110.00", "accrual": "110.00", "paid": "0.00",
+                "outstanding": "110.00", "gl_outstanding": "110.00", "difference": "0.00",
+            })
+            self.auth(self.checker)
+            retried = self.send("hr-payroll-release", args=[run["id"]], expected=200)
+            self.assertEqual(retried["journal"], run["journal"])
 
     def test_settled_evidence_cannot_be_reused_with_another_reference_or_ledger_alias(self):
         first = self.reviewed_batch(self.released())

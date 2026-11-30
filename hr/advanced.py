@@ -13,6 +13,7 @@ from identity.models import LegalEntity
 from .bank_evidence import check_legacy_claims, claim_evidence, evidence_key
 from .bank_export import export_test_csv
 from .models import BankBatch, BankEvidenceClaim, Employee, HRRecord, Payroll
+from .scope import require_demo
 from .services import audit, require
 
 
@@ -62,6 +63,8 @@ def record(user, tenant, entity, kind, key, day, payload, employee=None):
     if kind not in KINDS or not key or len(key) > 100 or not isinstance(payload, dict):
         raise ValidationError("Invalid HR record")
     require(user, tenant, "advanced_sensitive_write" if kind in SENSITIVE else "advanced_write")
+    if kind == "statutory_rule":
+        require_demo("Synthetic statutory rules")
     if not LegalEntity.objects.filter(tenant=tenant, pk=entity).exists():
         raise ValidationError("Invalid legal entity")
     if employee is not None and not Employee.objects.filter(tenant=tenant, entity_id=entity, pk=employee).exists():
@@ -133,6 +136,8 @@ def approve(user, tenant, pk):
     if obj is None:
         raise NotFound("Unknown HR record")
     require(user, tenant, "advanced_sensitive_approve" if obj.kind in SENSITIVE else "advanced_approve")
+    if obj.kind == "statutory_rule":
+        require_demo("Synthetic statutory rules")
     if obj.maker_id == user.pk:
         raise PermissionDenied("Independent checker required")
     if obj.checker_id is not None:
@@ -166,6 +171,7 @@ def approve(user, tenant, pk):
 
 def estimate(user, tenant, entity, scheme, day, base):
     require(user, tenant, "advanced_sensitive_read")
+    require_demo("Statutory estimates")
     rule = HRRecord.objects.filter(
         tenant=tenant, entity_id=entity, entity__tenant=tenant, checker__isnull=False,
         kind="statutory_rule", payload__scheme=scheme, day__lte=day,
@@ -203,6 +209,7 @@ def released_runs(tenant):
 @transaction.atomic
 def prepare_batch(user, tenant, run_id, period_id, bank_id, day, reference):
     require(user, tenant, "bank_prepare")
+    require_demo("Bank batch preparation")
     run = released_runs(tenant).select_for_update(of=("self",), no_key=True).filter(pk=run_id).first()
     if run is None:
         raise ValidationError("Released payroll required")
@@ -245,6 +252,7 @@ def locked_batch(tenant, pk):
 @transaction.atomic
 def review_batch(user, tenant, pk):
     require(user, tenant, "bank_review")
+    require_demo("Bank batch review")
     batch = locked_batch(tenant, pk)
     if batch.intent.maker_id == user.pk:
         raise PermissionDenied("Independent controller required")
@@ -258,6 +266,7 @@ def review_batch(user, tenant, pk):
 @transaction.atomic
 def settle(user, tenant, pk):
     require(user, tenant, "bank_settle")
+    require_demo("Simulated bank settlement")
     batch = locked_batch(tenant, pk)
     if batch.journal_id is None:
         key = batch.evidence.get("payment_key")
@@ -323,6 +332,7 @@ def record_leave_consumption(leave, user):
 @transaction.atomic
 def export_batch(user, tenant, pk, *, test_csv=False):
     require(user, tenant, "bank_read")
+    require_demo("Bank export")
     batch = locked_batch(tenant, pk)
     if batch.controller_id is None:
         raise ValidationError("Controller review is required before export")
@@ -338,6 +348,7 @@ def export_batch(user, tenant, pk, *, test_csv=False):
 @transaction.atomic
 def verify_evidence(user, tenant, pk, reference, amount, evidence_id):
     require(user, tenant, "bank_review")
+    require_demo("Simulated payment evidence")
     batch = locked_batch(tenant, pk)
     if batch.controller_id != user.pk:
         raise PermissionDenied("The batch controller must verify payment evidence")

@@ -51,6 +51,7 @@ def post(user, tenant, intent_id, *, payroll_run_id=None, bank_batch_id=None):
     if intent is None:
         raise ValidationError("Unknown intent")
     from hr.models import BankBatch, Payroll
+    from hr.scope import require_demo, require_payroll_release_scope
 
     payroll = Payroll.objects.filter(intent=intent).first()
     if payroll and (
@@ -68,6 +69,8 @@ def post(user, tenant, intent_id, *, payroll_run_id=None, bank_batch_id=None):
         or user.pk in {bank.controller_id, intent.maker_id}
     ):
         raise PermissionDenied("Reviewed bank settlement requires an independent signatory")
+    if bank:
+        require_demo("Simulated bank settlement")
     if intent.reversal_of_id:
         require_hr_reversible(intent.reversal_of.intent_id)
     if intent.maker_id == user.pk:
@@ -76,6 +79,8 @@ def post(user, tenant, intent_id, *, payroll_run_id=None, bank_batch_id=None):
     existing = Journal.objects.filter(intent=intent).first()
     if existing is not None:
         return existing
+    if payroll:
+        require_payroll_release_scope()
 
     period = Period.objects.select_for_update().filter(
         pk=intent.period_id, tenant=tenant, entity_id=intent.entity_id

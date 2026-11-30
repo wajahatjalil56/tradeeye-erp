@@ -1,8 +1,40 @@
 # Phase 6B development acceptance
 
-Development verification passed on November 30, 2026 using synthetic fixtures and disposable PostgreSQL 17. Business acceptance remains **Pending** on both approvals below. The sign-off tag `phase-6b-hr-payroll-verified` is pending.
+**Development scope accepted** on November 30, 2026 using synthetic fixtures and disposable PostgreSQL 17. Statutory automation and live bank export and payment-evidence integration were approved for deferral and remain in the backlog. Live acceptance is deferred.
 
 The baseline tested code and test checkpoint is `68c8a150d4c3572dd92497e72942c6aaab73dbe4`. It includes the Phase 6B implementation, HR migrations and tests added after the initial development checkpoint `26b4933282fdda01eb3e17ce9a531784144d64d3`. The Increment 1 baseline is `13e7d3c66808cdfa9cb43169f4fc1d16a13a39f7`. The working tree contained no uncommitted Phase 6B code or tests at verification.
+
+## Revised development acceptance
+
+On November 30, 2026, the project owner approved deferring statutory payroll automation and live bank export and payment-evidence integration. Both items remain in the backlog with the inputs and acceptance tests listed under Backlog for live acceptance. This sign-off covers the existing HR workflows, the default controls that block live use, and the explicitly enabled synthetic payroll, bank and GL verification. The local development tag is `phase-6b-hr-payroll-dev-verified`. The live acceptance tag `phase-6b-hr-payroll-verified` remains pending.
+
+The development changes build on `745a2b0ad6f0143b57b8f1ef8f7067cdcb23d63c`, which was the branch HEAD before this work. The existing migrations and cross-batch evidence uniqueness constraint are preserved. This update performs no data migration or journal rewrite.
+
+### Default controls and demo scope
+
+- `HR_DEMO_MODE` defaults to `0`. Outside demo mode, the API rejects synthetic statutory rule creation and approval, statutory estimates, bank batch preparation and review, both bank export layouts, simulated evidence and bank settlement.
+- Payroll drafts and read/reconciliation endpoints remain available subject to their existing permissions. Outside demo mode, drafts exclude synthetic statutory amounts and payroll responses report `statutory_status: unconfigured`. New payroll posting is blocked until approved live statutory support is implemented. A permitted retry can return an existing payroll journal without posting again.
+- Set `HR_DEMO_MODE=1` only in a dedicated demo or test environment using synthetic data. Payroll responses report `statutory_status: synthetic_only`. The existing bank evidence key and beneficiary settings apply inside demo mode. Demo mode enables the internal summary, `TEST-CSV-v1`, synthetic statutory fixtures and simulated settlement. Bank-specific export and authoritative evidence integration remain backlog work.
+
+### Verification
+
+Docker Compose project `tradeeye-phase6b-dev-verified-20261130-d271` used disposable PostgreSQL 17. Each Django command ran as `docker compose -p <project> run --rm --no-deps api python manage.py <command>`.
+
+| Check | Exit | Result |
+| --- | --- | --- |
+| `docker compose -p <project> build api` and `docker compose -p <project> up --wait db` | 0 each | API image built and PostgreSQL ready |
+| `shell -c 'from django.conf import settings; assert settings.HR_DEMO_MODE is False'` | 0 | Demo mode off by default |
+| `shell -c 'from django.conf import settings; assert settings.HR_DEMO_MODE is True'` with `run -e HR_DEMO_MODE=1` | 0 | Demo mode on only by explicit opt-in |
+| `check` | 0 | No issues |
+| `makemigrations --check --dry-run` | 0 | No changes detected |
+| `migrate --noinput`, `migrate --check`, `migrate --plan` | 0 each | Fresh schema applied through HR `0005` and final plan empty |
+| `test hr --verbosity 2` | 0 | 20 passed in 9.099 s, 0 failed, 0 skipped |
+| `test --verbosity 2` | 0 | 115 passed in 26.773 s, 0 failed, 0 skipped |
+| `docker compose -p <project> down --volumes` | 0 | Disposable database removed |
+
+The API regression tests confirmed that default mode rejects the deferred operations even with synthetic configuration and evidence present. A blocked real release created no journal. In demo mode, the synthetic PKR 100,000.00 gross fixture accrued PKR 103,500.00 and settled PKR 97,700.00 net. Payroll payable and GL outstanding were each PKR 0.00 with a PKR 0.00 difference. The same evidence could settle only one batch across different ERP references. Same-batch retries returned the existing settlement journal. The prior verified Increment 1 upgrade still applies to the unchanged migration set.
+
+## Earlier development evidence
 
 | Area | Verified evidence |
 | --- | --- |
@@ -13,12 +45,12 @@ The baseline tested code and test checkpoint is `68c8a150d4c3572dd92497e72942c6a
 | GL reconciliation | Per-run reconciliation passed. Live control-account reconciliation for two runs showed PKR 110.00 outstanding in payroll and GL, difference PKR 0.00. An injected independent GL posting increased GL to PKR 111.00 and surfaced a PKR -1.00 difference. |
 | Statutory posting | Independent approvals and effective dates drive explicitly synthetic rules. The live combined overtime and statutory journal debited PKR 133.00 and credited PKR 114.00 net pay and PKR 19.00 deductions and employer contributions. Later versions left posted snapshots intact. |
 
-## Open approvals
+## Backlog for live acceptance
 
-| Approval | Status | Approved inputs and acceptance testing required |
+| Backlog item | Status | Approved inputs and acceptance testing required |
 | --- | --- | --- |
-| Statutory payroll | **Pending** | Supply approved, effective-dated inputs for income tax, EOBI and social security with expected examples. Income tax inputs must cover employee and entity applicability, taxable earnings and exclusions, period and annualization rules, rates or slabs, caps or thresholds, shares where applicable, and rounding. EOBI inputs must cover employees and employers, wage base, caps or thresholds, employee and employer shares, and rounding. Social security inputs must cover jurisdiction, employees and employers, wage base, thresholds or caps, contribution rates and shares, and rounding. Verify calculations and resulting payroll and GL postings against approved examples before acceptance. |
-| Bank export and payment evidence | **Pending** | Supply the approved bank schema, beneficiary fields, control totals and delivery format. Supply an authoritative bank statement or confirmation source, required evidence fields, matching rules and the controller's verification procedure. Verify the export and evidence workflow with approved bank samples before acceptance. Development tests exercised the internal handoff and synthetic reference and amount matching. |
+| Statutory payroll | **Deferred** | Supply approved, effective-dated inputs for income tax, EOBI and social security with expected examples. Income tax inputs must cover employee and entity applicability, taxable earnings and exclusions, period and annualization rules, rates or slabs, caps or thresholds, shares where applicable, and rounding. EOBI inputs must cover employees and employers, wage base, caps or thresholds, employee and employer shares, and rounding. Social security inputs must cover jurisdiction, employees and employers, wage base, thresholds or caps, contribution rates and shares, and rounding. Verify calculations and resulting payroll and GL postings against approved examples before acceptance. |
+| Bank export and payment evidence | **Deferred** | Supply the approved bank schema, beneficiary fields, control totals and delivery format. Supply an authoritative bank statement or confirmation source, required evidence fields, matching rules and the controller's verification procedure. Verify the export and evidence workflow with approved bank samples before acceptance. Development tests exercised the internal handoff and synthetic reference and amount matching. |
 
 ## November 30 Docker Compose verification
 
@@ -139,7 +171,7 @@ The final rerun used `tradeeye-phase6b-evidence-fix-20261130-e524` and PostgreSQ
 
 The initial focused and full runs each exited 1 on a threshold comparison between a string and a Decimal. Converting the base before comparison resolved the error. The final Increment 1 upgrade used `tradeeye-phase6b-evidence-upgrade-20261130-e524` and the tagged Increment 1 code at `13e7d3c66808cdfa9cb43169f4fc1d16a13a39f7`. Using the baseline, prior and final API images in sequence, the database startup, `migrate --noinput` at each schema version, fixture shell checks, `showmigrations hr`, `migrate --check`, `migrate --plan`, before-and-after comparisons and volume cleanup each exited 0. The final plan was empty with HR `0001` through `0005` applied. The Increment 1 sample kept its payroll, payslip, Finance links and leave approval. Its payroll and GL payable were both PKR 110.00 with a PKR 0.00 difference.
 
-**Final acceptance remains pending.** Bank-specific export and authoritative evidence rules and the Finance/HR-approved statutory rules and expected results still require acceptance testing. The verified sign-off tag remains pending.
+**Live acceptance remains deferred.** Bank-specific export and authoritative evidence rules and the Finance/HR-approved statutory rules and expected results still require acceptance testing.
 
 ## November 28 verification
 

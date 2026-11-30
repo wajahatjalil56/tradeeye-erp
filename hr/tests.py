@@ -6,7 +6,7 @@ from uuid import uuid4
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.db import close_old_connections, connections
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -19,6 +19,7 @@ from .models import Payroll
 from .services import release
 
 
+@override_settings(HR_DEMO_MODE=True)
 class PayrollTests(TransactionTestCase):
     client_class = APIClient
 

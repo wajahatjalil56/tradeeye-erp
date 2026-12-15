@@ -1,5 +1,5 @@
 from django.db import IntegrityError
-from django.db.models import Case, F, Prefetch, Sum, Value, When
+from django.db.models import Case, F, Prefetch, Q, Sum, Value, When
 from drf_spectacular.utils import extend_schema
 from rest_framework import mixins, status, viewsets
 from rest_framework.decorators import action
@@ -160,9 +160,9 @@ class LocationAvailabilityView(LocationBalanceView):
     serializer_class = LocationAvailabilitySerializer
 
     def get_queryset(self):
-        return super().get_queryset().annotate(
+        return super().get_queryset().with_recall_status().annotate(
             dispatchable_quantity=Case(
-                When(location__warehouse_control__isnull=False, then=Value(0)),
+                When(Q(recalled=True) | Q(location__warehouse_control__isnull=False), then=Value(0)),
                 default=F("quantity") - F("held_quantity"),
                 output_field=StockBalance._meta.get_field("quantity"),
             )

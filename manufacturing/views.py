@@ -1,8 +1,11 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import services
+from . import advanced, services
+from .models import CostCharge
 
 
 class Identifier(serializers.IntegerField):
@@ -59,6 +62,23 @@ class QualityRelease(serializers.Serializer):
     decision = serializers.ChoiceField(choices=["pass"])
     evidence = serializers.CharField(max_length=500)
     destination = Identifier(required=False)
+
+
+class Charge(Posting):
+    key = serializers.CharField(max_length=80)
+    kind = serializers.ChoiceField(choices=CostCharge.Kind.choices)
+    amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
+    credit = Identifier()
+
+
+class RecallInput(serializers.Serializer):
+    lot = Identifier()
+    reason = serializers.CharField(max_length=500)
+
+
+class RecallReport(APIView):
+    def get(self, request, pk):
+        return Response(advanced.recall_report(request.user, request.tenant, pk))
 
 
 class Manufacturing(APIView):

@@ -5,7 +5,8 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.generics import get_object_or_404
 
 from fulfillment.models import Dispatch, Pick
-from fulfillment.services import post_dispatch
+from fulfillment.services import post_dispatch, require_unrecalled_pick
+from inventory.services import lock_recall
 
 from .models import CarrierResource, DeliveryLine, DeliveryShipment, Packing
 from .services import location_for, move, require
@@ -35,6 +36,8 @@ def pack(operation, pick, lines, route="", trip="", driver_reference="", vehicle
     for line in lines:
         if line["quantity"] > requested.get(line["product"], 0):
             raise ValidationError("Packed quantity exceeds the pick quantity.")
+    lock_recall(operation.tenant_id)
+    require_unrecalled_pick(pick, (line["product"] for line in lines))
     resources = CarrierResource.objects.filter(tenant=operation.tenant, entity_id=operation.entity_id, active=True)
     driver = get_object_or_404(resources, pk=driver, kind="driver") if driver else None
     vehicle = get_object_or_404(resources, pk=vehicle, kind="vehicle") if vehicle else None

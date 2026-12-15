@@ -3,7 +3,7 @@ from datetime import timedelta
 from decimal import Decimal
 from json import dumps
 
-from django.db.models import Min, Sum
+from django.db.models import Case, F, Min, Sum, Value, When
 from django.shortcuts import render
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
@@ -41,11 +41,15 @@ def operational_report(tenant, entity, report, operations, start, through, days,
         } for row in balances.order_by("batch__expiry_date", "location_id")]
     if report == "low-stock":
         totals = defaultdict(Decimal)
-        for row in stock.filter(location__warehouse_control__isnull=True).values_list(
-            "batch__product_id", "location__warehouse_id", "quantity", "held_quantity"
-        ):
-            product, warehouse, quantity, held = row
-            totals[product, warehouse] += quantity - held
+        rows = stock.with_recall_status().filter(location__warehouse_control__isnull=True).annotate(
+            free=Case(
+                When(recalled=True, then=Value(0)),
+                default=F("quantity") - F("held_quantity"),
+                output_field=StockBalance._meta.get_field("quantity"),
+            ),
+        )
+        for product, warehouse, free in rows.values_list("batch__product_id", "location__warehouse_id", "free"):
+            totals[product, warehouse] += free
         return [{"product": p, "warehouse": w, "available": str(q)} for (p, w), q in totals.items() if q <= threshold]
     if report == "open-pos":
         lines = PurchaseOrderLine.objects.filter(

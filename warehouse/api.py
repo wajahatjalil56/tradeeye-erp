@@ -2,7 +2,7 @@ from collections.abc import Mapping
 from datetime import date
 from decimal import Decimal
 
-from django.db.models import Case, Exists, F, OuterRef, Sum, Value, When
+from django.db.models import Case, Exists, F, OuterRef, Q, Sum, Value, When
 from django.urls import path
 from django.utils import timezone
 from rest_framework import serializers, status
@@ -327,14 +327,14 @@ class ReportView(APIView):
             rows = CountSession.objects.filter(operation__in=operations)
             return Response(list(rows.values("id", "batch_id", "location_id", "expected", "counted", "state", "variance_movement_id")))
         if report == "stock":
-            rows = StockBalance.objects.for_tenant(request.tenant).filter(batch__entity_id=entity)
+            rows = StockBalance.objects.for_tenant(request.tenant).with_recall_status().filter(batch__entity_id=entity)
             rows = restrict(rows, request.user, request.tenant, "location__warehouse_id")
             return Response(list(rows.values(
                 "id", "batch_id", "location_id", "quantity", "held_quantity",
                 expiry_date=F("batch__expiry_date"), product=F("batch__product_id"),
                 warehouse=F("location__warehouse_id"), control=F("location__warehouse_control__kind"),
                 available=Case(
-                    When(location__warehouse_control__isnull=False, then=Value(0)),
+                    When(Q(recalled=True) | Q(location__warehouse_control__isnull=False), then=Value(0)),
                     default=F("quantity") - F("held_quantity"), output_field=StockBalance._meta.get_field("quantity"),
                 ),
             )))

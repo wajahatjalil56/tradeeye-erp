@@ -14,7 +14,7 @@ from rest_framework.generics import get_object_or_404
 from identity.models import AuditEvent
 from identity.security import authorize
 from inventory.models import StockBalance
-from inventory.services import locked_balances, post_movement, require as require_inventory
+from inventory.services import lock_recall, locked_balances, post_movement, require as require_inventory
 from masterdata.models import Location, Warehouse
 from sales.models import Order
 from warehouse.scope import allowed_warehouses, require_warehouses
@@ -118,8 +118,9 @@ def requested_lines(order, lines, pick=None):
 
 def allocate(order, warehouse, location, requests, *, lock=False):
     today = timezone.localdate()
-    balances = (locked_balances() if lock else StockBalance.objects.all()).select_related("batch").filter(
-        batch__entity_id=order.entity_id, batch__product_id__in=[line.product_id for line, _ in requests],
+    rows = locked_balances() if lock else StockBalance.objects.all()
+    balances = rows.with_recall_status().select_related("batch").filter(
+        recalled=False, batch__entity_id=order.entity_id, batch__product_id__in=[line.product_id for line, _ in requests],
         batch__product__tenant_id=order.tenant_id, batch__product__active=True,
         batch__product__is_active=True, batch__product__deleted_at__isnull=True,
         quantity__gt=F("held_quantity"), location__warehouse_id=warehouse, location__tenant_id=order.tenant_id,
@@ -174,6 +175,7 @@ def create_pick(user, tenant, reference, order, warehouse, location=None, lines=
     if not created:
         return retry(pick, request_hash)
 
+    lock_recall(tenant.pk)
     requests = requested_lines(sales_order, lines)
     PickLine.objects.bulk_create([
         PickLine(
@@ -191,6 +193,15 @@ def create_pick(user, tenant, reference, order, warehouse, location=None, lines=
     ])
     audit(user, pick, "pick", order=order, warehouse=warehouse)
     return pick, True
+
+
+def require_unrecalled_pick(pick, products):
+    from manufacturing.models import RecallLot
+
+    plans = pick.lines.filter(order_line__product_id__in=products).values_list("planned", flat=True)
+    batches = {allocation["batch"] for plan in plans for allocation in plan}
+    if RecallLot.objects.filter(lot_id__in=batches).exists():
+        raise ValidationError("The pick includes a recalled lot. Review it before packing or shipment.")
 
 
 @transaction.atomic
@@ -219,7 +230,12 @@ def post_dispatch(user, tenant, pick_id, reference, lines=None):
     )
     if not created:
         return retry(dispatch, request_hash)
+    lock_recall(tenant.pk)
     requests = requested_lines(order, lines, pick)
+    from warehouse.models import Packing
+
+    if Packing.objects.filter(pick=pick).exists():
+        require_unrecalled_pick(pick, [line.product_id for line, _ in requests])
     plans = list(allocate(order, pick.warehouse_id, pick.location_id, requests, lock=True))
     for line, _, _, remaining in plans:
         if remaining:

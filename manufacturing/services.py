@@ -16,7 +16,7 @@ from warehouse.models import ControlBin, Operation
 from warehouse.scope import require_warehouses
 
 from . import stock
-from .models import BOM, Consumption, Run
+from .models import BOM, Consumption, RecallLot, Run
 
 
 def permit(user, tenant, action):
@@ -68,7 +68,8 @@ def warehouse_for(user, tenant, entity, pk):
 
 def balances(tenant, entity, warehouse, product_ids, day, *, lock=False):
     rows = locked_balances() if lock else StockBalance.objects.all()
-    return rows.for_tenant(tenant).filter(
+    return rows.for_tenant(tenant).with_recall_status().filter(
+        recalled=False,
         batch__entity_id=entity, batch__product_id__in=product_ids,
         batch__product__active=True, batch__product__is_active=True, batch__product__deleted_at__isnull=True,
         location__warehouse_id=warehouse, location__is_active=True, location__deleted_at__isnull=True,
@@ -103,9 +104,13 @@ def create_bom(user, tenant, entity, product, revision, materials):
 @transaction.atomic
 def approve_bom(user, tenant, pk):
     permit(user, tenant, "approve")
+    from .advanced import expansion_order, graph_for
+
+    Tenant.objects.select_for_update(no_key=True).get(pk=tenant.pk)
     bom = get_bom(tenant, pk, lock=True)
     independent(user, bom)
     if bom.checker_id is None:
+        expansion_order(graph_for(bom), bom.product_id)
         products(tenant, {bom.product_id, *(int(key) for key in bom.materials)})
         bom.checker = user
         bom.save(update_fields=["checker"])
@@ -113,19 +118,11 @@ def approve_bom(user, tenant, pk):
     return bom
 
 
-def plan(user, tenant, bom, warehouse, date, quantity):
-    permit(user, tenant, "read")
-    bom = get_bom(tenant, bom, approved=True)
-    warehouse_for(user, tenant, bom.entity_id, warehouse)
-    needed = requirements(bom.materials, quantity)
-    available = dict(balances(tenant, bom.entity_id, warehouse, needed, date)
-                     .values("batch__product_id").annotate(total=Sum(F("quantity") - F("held_quantity")))
-                     .values_list("batch__product_id", "total"))
-    return [
-        {"product": product, "required": units, "available": available.get(product, 0),
-         "shortage": max(0, units - available.get(product, 0))}
-        for product, units in sorted(needed.items())
-    ]
+def stock_on_hand(tenant, entity, warehouse, products, day):
+    rows = balances(tenant, entity, warehouse, products, day)
+    return dict(rows.values("batch__product_id").annotate(
+        total=Sum(F("quantity") - F("held_quantity")),
+    ).values_list("batch__product_id", "total"))
 
 
 def create_run(user, tenant, bom, warehouse, quantity):
@@ -208,6 +205,10 @@ def finish(user, tenant, pk, date, period, inventory, batch, expiry, quarantine_
         return run
     if run.issued_on is None:
         raise ValidationError("Issue materials before finishing production.")
+    if run.consumption.filter(lot__recall_memberships__isnull=False).exists():
+        raise ValidationError("Production used a recalled input lot.")
+    if run.charges.filter(date__gt=date).exists():
+        raise ValidationError("Production cannot finish before a posted WIP charge.")
     posting_date(tenant, date)
     stock.guard()
     if expiry < date:
@@ -251,6 +252,8 @@ def release(user, tenant, pk, date, bin, decision, evidence, destination=None):
         raise PermissionDenied("Quality release requires a checker independent of issue and finish.")
     if bin != run.receipt.destination_id:
         raise ValidationError("Select the finished lot's quarantine bin.")
+    if RecallLot.objects.filter(lot_id=run.output_id).exists():
+        raise ValidationError("A recalled lot cannot be released.")
     if run.release_id:
         operation = Operation.objects.get(reference=run.release.reference, tenant=tenant)
         if (run.released_on != date or operation.result["evidence"] != evidence

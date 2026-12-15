@@ -3,7 +3,7 @@ from decimal import Decimal
 from django.conf import settings
 from django.core.validators import MinValueValidator
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
 
 
 QUANTITY_DIGITS = 18
@@ -74,6 +74,11 @@ class StockMovement(models.Model):
 
 
 class StockBalanceQuerySet(models.QuerySet):
+    def with_recall_status(self):
+        from manufacturing.models import RecallLot
+
+        return self.alias(recalled=Exists(RecallLot.objects.filter(lot_id=OuterRef("batch_id"))))
+
     def for_tenant(self, tenant):
         return self.filter(
             batch__entity__tenant=tenant, batch__product__tenant=tenant,

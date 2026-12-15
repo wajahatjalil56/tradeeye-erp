@@ -26,7 +26,7 @@ from warehouse.services import move
 from .models import Consumption, Run
 
 
-class ManufacturingTests(TransactionTestCase):
+class ManufacturingFixture(TransactionTestCase):
     def setUp(self):
         call_command("install_ledger_guards", verbosity=0)
         self.today = timezone.localdate()
@@ -133,6 +133,7 @@ class ManufacturingTests(TransactionTestCase):
         result = Line.objects.filter(account=account).aggregate(d=Sum("debit", default=0), c=Sum("credit", default=0))
         self.assertEqual(result["d"] - result["c"], Decimal(expected))
 
+class ManufacturingTests(ManufacturingFixture):
     def test_bom_approval_and_single_level_plan_exclude_held_and_expired(self):
         bom = self.draft_bom()
         query = {"bom": bom, "warehouse": self.warehouse.pk, "quantity": 4, "date": self.today.isoformat()}

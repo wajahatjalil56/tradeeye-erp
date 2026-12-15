@@ -38,6 +38,23 @@ def lock_opening_valuation(product_id, *, exclusive=False):
         cursor.execute(f"SELECT {function}(hashtextextended(%s, 0))", [f"warehouse-opening:{product_id}"])
 
 
+def lock_recall(tenant_id, *, exclusive=False):
+    # Recall takes the exclusive lock without taking stock-balance locks.
+    sql = (
+        "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))" if exclusive
+        else "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))"
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [f"manufacturing-recall:{tenant_id}"])
+
+
+def require_unrecalled(batch_id):
+    from manufacturing.models import RecallLot
+
+    if RecallLot.objects.filter(lot_id=batch_id).exists():
+        raise ValidationError("This stock lot is recalled.")
+
+
 def audit_hold(user, hold, action, reason):
     AuditEvent.objects.create(
         tenant_id=hold.tenant_id, actor=user, action=f"inventory.{action}", target=str(hold.pk),
@@ -84,6 +101,8 @@ def hold_stock(user, tenant, reference, entity, warehouse, location, batch, quan
         if not StockHold.for_tenant(tenant).filter(pk=hold.pk).exists():
             raise ReferenceConflict("Reference already used by another hold.")
         return retry_hold(hold, requested)
+    lock_recall(tenant.pk)
+    require_unrecalled(batch)
     if quantity > balance.available_quantity:
         raise ValidationError({"quantity": "Insufficient available stock."})
     balance.held_quantity += quantity
@@ -129,6 +148,8 @@ def post_movement(user, tenant, reference, kind, entity, batch, quantity, source
     ).values_list("product_id", flat=True).first()
     if product_id is None:
         raise ValidationError({"batch": "Batch must belong to the legal entity and have an active product."})
+    lock_recall(tenant.pk)
+    require_unrecalled(batch)
     lock_opening_valuation(product_id)
     from manufacturing.models import Run
 

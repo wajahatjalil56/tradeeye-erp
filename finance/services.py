@@ -41,9 +41,10 @@ def require_reversible(intent_id):
 
     if Payroll.objects.filter(intent_id=intent_id).exists() or BankBatch.objects.filter(intent_id=intent_id).exists():
         raise ValidationError("Payroll reversal requires a coordinated workflow")
+    from manufacturing.models import CostCharge
     from warehouse.models import ValuedMovement
 
-    if ValuedMovement.objects.filter(
+    if CostCharge.objects.filter(journal__intent_id=intent_id).exists() or ValuedMovement.objects.filter(
         journal__intent_id=intent_id, operation__kind__in=["manufacturing-issue", "manufacturing-receipt"],
     ).exists():
         raise ValidationError("Manufacturing reversal requires a coordinated stock and WIP workflow.")

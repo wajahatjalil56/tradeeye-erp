@@ -17,7 +17,7 @@ from .serializers import (
     TrialBalanceQuerySerializer,
     TrialBalanceRowSerializer,
 )
-from .services import audit, post, require, require_hr_reversible
+from .services import audit, post, require, require_reversible
 from .subledger import reject_subledger_reversal
 
 
@@ -102,7 +102,7 @@ class Journals(mixins.ListModelMixin, mixins.RetrieveModelMixin, FinanceView):
     def reverse(self, request, pk=None):
         require(request.user, request.tenant, "draft")
         original = self.get_object()
-        require_hr_reversible(original.intent_id)
+        require_reversible(original.intent_id)
         reject_subledger_reversal(original)
         serializer = ReversalSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

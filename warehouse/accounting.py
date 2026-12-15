@@ -76,14 +76,9 @@ def journal(operation, maker_id, day, memo, amounts):
     return post(operation.actor, operation.tenant, intent.pk)
 
 
-def value_movement(operation, movement, unit_cost=None, evidence=""):
-    settings = locked_settings(operation)
+def pool_for_movement(operation, stock):
     scope = StockMovement.objects.filter(tenant=operation.tenant, entity_id=operation.entity_id)
-    stock = get_object_or_404(scope.select_related("batch"), pk=movement)
-    if ValuedMovement.objects.filter(movement=stock).exists():
-        raise ValidationError("Stock movement already has a valuation.")
     product_id = stock.batch.product_id
-    lock_opening_valuation(product_id, exclusive=True)
     pool, _ = CostPool.objects.get_or_create(entity_id=operation.entity_id, product_id=product_id)
     opening = getattr(pool, "opening", None)
     watermark = opening.through_movement if opening else 0
@@ -91,6 +86,19 @@ def value_movement(operation, movement, unit_cost=None, evidence=""):
         raise ValidationError("This movement is included in the approved opening valuation.")
     if scope.filter(batch__product_id=product_id, pk__gt=watermark, pk__lt=stock.pk, valuation__isnull=True).exists():
         raise ValidationError("Value earlier movements for this SKU first. Missing costs must remain unvalued.")
+    return pool
+
+
+def value_movement(operation, movement, unit_cost=None, evidence=""):
+    settings = locked_settings(operation)
+    stock = get_object_or_404(
+        StockMovement.objects.filter(tenant=operation.tenant, entity_id=operation.entity_id).select_related("batch"),
+        pk=movement,
+    )
+    if ValuedMovement.objects.filter(movement=stock).exists():
+        raise ValidationError("Stock movement already has a valuation.")
+    lock_opening_valuation(stock.batch.product_id, exclusive=True)
+    pool = pool_for_movement(operation, stock)
     accounts = settings.accounts
     amount = Decimal("0.00")
     offset = accounts["variance"]

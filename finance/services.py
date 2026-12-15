@@ -36,11 +36,17 @@ def require_ledger_guards():
             raise ValidationError("Ledger guards not installed")
 
 
-def require_hr_reversible(intent_id):
+def require_reversible(intent_id):
     from hr.models import BankBatch, Payroll
 
     if Payroll.objects.filter(intent_id=intent_id).exists() or BankBatch.objects.filter(intent_id=intent_id).exists():
         raise ValidationError("Payroll reversal requires a coordinated workflow")
+    from warehouse.models import ValuedMovement
+
+    if ValuedMovement.objects.filter(
+        journal__intent_id=intent_id, operation__kind__in=["manufacturing-issue", "manufacturing-receipt"],
+    ).exists():
+        raise ValidationError("Manufacturing reversal requires a coordinated stock and WIP workflow.")
 
 
 @transaction.atomic
@@ -72,7 +78,7 @@ def post(user, tenant, intent_id, *, payroll_run_id=None, bank_batch_id=None):
     if bank:
         require_demo("Simulated bank settlement")
     if intent.reversal_of_id:
-        require_hr_reversible(intent.reversal_of.intent_id)
+        require_reversible(intent.reversal_of.intent_id)
     if intent.maker_id == user.pk:
         raise PermissionDenied("Independent checker required")
 

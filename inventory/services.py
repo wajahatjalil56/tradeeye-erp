@@ -111,7 +111,8 @@ def release_stock(user, tenant, hold_id, reason):
 
 
 @transaction.atomic
-def post_movement(user, tenant, reference, kind, entity, batch, quantity, source=None, destination=None, *, controlled=False):
+def post_movement(user, tenant, reference, kind, entity, batch, quantity, source=None, destination=None, *,
+                  controlled=False, manufacturing_release=False):
     require(user, tenant, "post")
     require_locations(user, tenant, source, destination)
     payload = {
@@ -129,6 +130,12 @@ def post_movement(user, tenant, reference, kind, entity, batch, quantity, source
     if product_id is None:
         raise ValidationError({"batch": "Batch must belong to the legal entity and have an active product."})
     lock_opening_valuation(product_id)
+    from manufacturing.models import Run
+
+    if not manufacturing_release and Run.objects.filter(
+        output_id=batch, release__isnull=True,
+    ).exists():
+        raise ValidationError("Finished goods require manufacturing quality release.")
 
     location_ids = {location for location in (source, destination) if location is not None}
     locations = Location.objects.filter(

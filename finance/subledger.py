@@ -97,6 +97,13 @@ def journal_entries(party, offset, amount, is_item):
 @transaction.atomic
 def draft(user, tenant, party_id, period_id, day, reference, offset_id, amount, document_no=None, due=None, allocations=None):
     require(user, tenant, "draft")
+    return draft_document(user, tenant, party_id, period_id, day, reference, offset_id, amount,
+                          document_no=document_no, due=due, allocations=allocations)
+
+
+def draft_document(user, tenant, party_id, period_id, day, reference, offset_id, amount,
+                   document_no=None, due=None, allocations=None):
+    # Callers authorize their workflow and keep the draft in the same transaction.
     party = PartyAccount.objects.filter(tenant=tenant, entity__tenant=tenant, pk=party_id).first()
     if party is None:
         raise ValidationError("Unknown party")
@@ -181,9 +188,12 @@ def validate_post(intent, entries):
 
 def ageing(user, tenant, entity_id, day):
     require(user, tenant, "read")
-    items = with_paid(posted_items().filter(
-        tenant=tenant, entity_id=entity_id, entity__tenant=tenant, intent__date__lte=day,
-    ), through=day).select_related("party").order_by("pk")
+    items = posted_items().filter(tenant=tenant, entity_id=entity_id, entity__tenant=tenant)
+    return age_items(items, day)
+
+
+def age_items(items, day):
+    items = with_paid(items.filter(intent__date__lte=day), through=day).select_related("party").order_by("pk")
     result = []
     for item in items:
         balance = item.amount - item.paid

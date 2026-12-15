@@ -81,7 +81,9 @@ class Intents(ConfiguredRecordView):
     create_permission = "draft"
 
     def get_queryset(self):
-        return super().get_queryset().filter(payroll__isnull=True, bankbatch__isnull=True)
+        return super().get_queryset().filter(
+            payroll__isnull=True, bankbatch__isnull=True, openitem__claim__isnull=True,
+        )
 
     def create_fields(self):
         return {"maker": self.request.user}

@@ -14,6 +14,7 @@ urlpatterns = [
         TemplateView.as_view(template_name="core/order_dashboard.html"),
         name="order-dashboard",
     ),
+    path("api/v1/marketing/", include("marketing.urls")),
     path("api/v1/manufacturing/", include("manufacturing.urls")),
     path("api/v1/hr/", include("hr.urls")),
     path("api/v1/warehouse/", include("warehouse.api")),

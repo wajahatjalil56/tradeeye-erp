@@ -137,15 +137,20 @@ class OrderInput(ScopedSerializer):
 
             scheme = None
             if "scheme" in row:
-                scheme = Scheme.objects.filter(
+                from marketing.pricing import eligible_offer
+
+                scheme = Scheme.objects.select_related("marketing_offer__record__campaign").filter(
                     tenant=tenant,
                     pk=row["scheme"],
                     product_id=product_id,
                     valid_from__lte=today,
                     valid_to__gte=today,
                 ).first()
-                if scheme is None:
-                    raise serializers.ValidationError("Invalid scheme for SKU")
+                if scheme is None or not eligible_offer(
+                    scheme, entity=attrs["entity"], distributor=attrs["distributor"], outlet=outlet,
+                    quantity=row["quantity"], day=today,
+                ):
+                    raise serializers.ValidationError("Invalid or ineligible scheme for SKU")
 
             gross = price.amount * row["quantity"]
             discount = Decimal("0.00")

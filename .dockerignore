@@ -8,3 +8,6 @@ venv
 **/*.py[cod]
 *.sqlite3
 *.sqlite3-*
+
+phase10_web/node_modules
+phase10_web/dist

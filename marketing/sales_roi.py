@@ -224,12 +224,27 @@ def sales_result(campaign, order, through):
     }
 
 
+def campaign_sales_orders(campaign, through):
+    return campaign_orders(campaign).filter(created_at__date__lte=through).prefetch_related("lines").order_by("pk")
+
+
+def posted_campaign_claims(campaign, through):
+    return campaign.claims.filter(
+        open_item__intent__date__lte=through, open_item__intent__journal__posted_at__date__lte=through,
+    )
+
+
 def report(user, tenant, pk, through):
     require(user, tenant, "read")
     require_finance(user, tenant, "read")
-    campaign = campaign_for(user, tenant, pk)
+    return campaign_summary(campaign_for(user, tenant, pk), through)
+
+
+def campaign_summary(campaign, through, *, orders=None, claims=None):
     included, excluded = [], []
-    for order in campaign_orders(campaign).filter(created_at__date__lte=through).prefetch_related("lines").order_by("pk"):
+    if orders is None:
+        orders = campaign_sales_orders(campaign, through)
+    for order in orders:
         result = sales_result(campaign, order, through)
         (excluded if "reason" in result else included).append(result)
     revenue = sum((sale["revenue"] for sale in included), ZERO)
@@ -238,9 +253,10 @@ def report(user, tenant, pk, through):
         kind=Record.Kind.BASELINE, approved__date__lte=through,
     ).order_by("-approved", "-pk").first()
     baseline_profit = Decimal(baseline.payload["profit"]) if baseline else None
-    investment = campaign.claims.filter(
-        open_item__intent__date__lte=through, open_item__intent__journal__posted_at__date__lte=through,
-    ).aggregate(total=Sum("amount", default=ZERO))["total"]
+    investment = (
+        posted_campaign_claims(campaign, through).aggregate(total=Sum("amount", default=ZERO))["total"]
+        if claims is None else sum((claim.amount for claim in claims), ZERO)
+    )
     actual_profit = revenue - cogs if included else None
     roi = (
         promotion_roi(actual_profit, baseline_profit, investment)

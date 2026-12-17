@@ -1,0 +1,9 @@
+services:
+  support-sla:
+    build: .
+    env_file: .env
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "manage.py", "sweep_support_sla", "--watch", "--interval", "60"]

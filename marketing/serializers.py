@@ -53,21 +53,24 @@ class Terms(StrictInput):
     terms = serializers.CharField(max_length=4000)
 
 
-class Agreement(Terms):
+class CommercialDiscount(StrictInput):
     code = serializers.SlugField(max_length=64)
     revision = serializers.IntegerField(min_value=1, max_value=2**31 - 1)
 
-
-class Scheme(StrictInput):
-    code = serializers.SlugField(max_length=64)
-    revision = serializers.IntegerField(min_value=1, max_value=2**31 - 1)
     product = identifier()
     discount_percent = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal("0.01"), max_value=100)
     start = serializers.DateField()
     end = serializers.DateField()
+    minimum_quantity = serializers.IntegerField(min_value=1, max_value=1000000, default=1)
+
+
+class Agreement(CommercialDiscount, Terms):
+    pass
+
+
+class Scheme(CommercialDiscount):
     distributor = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
     outlet = serializers.IntegerField(min_value=1, max_value=2**63 - 1, required=False)
-    minimum_quantity = serializers.IntegerField(min_value=1, max_value=1000000, default=1)
 
 
 class StoreAudit(StrictInput):
@@ -163,3 +166,42 @@ class CustodyInput(StrictInput):
 
 class AgeingInput(StrictInput):
     day = serializers.DateField(required=False)
+
+class ClaimSLAPolicyInput(StrictInput):
+    review_minutes = serializers.IntegerField(min_value=1, max_value=43200)
+    approval_minutes = serializers.IntegerField(min_value=1, max_value=43200)
+    work_start = serializers.TimeField()
+    work_end = serializers.TimeField()
+    weekdays = serializers.ListField(
+        child=serializers.IntegerField(min_value=0, max_value=6), allow_empty=False, max_length=7,
+    )
+    holidays = serializers.ListField(child=serializers.DateField(), max_length=366, default=list)
+    escalation_role = identifier()
+
+    def validate(self, attrs):
+        if attrs["work_start"] >= attrs["work_end"]:
+            raise serializers.ValidationError("The business day must end after it starts.")
+        if len(set(attrs["weekdays"])) != len(attrs["weekdays"]):
+            raise serializers.ValidationError("Business weekdays must be distinct.")
+        return attrs
+
+class VerifySaleInput(StrictInput):
+    order = identifier()
+    invoice = identifier()
+    evidence = serializers.CharField(max_length=500)
+
+
+class RevokeSaleInput(StrictInput):
+    order = identifier()
+    reason = serializers.CharField(max_length=500)
+
+
+class ROIInput(StrictInput):
+    through = serializers.DateField(required=False)
+
+    def validate_through(self, value):
+        from django.utils import timezone
+
+        if value > timezone.localdate():
+            raise serializers.ValidationError("The report cutoff cannot be in the future.")
+        return value

@@ -64,6 +64,7 @@ class MarketingTests(TransactionTestCase):
                 "marketing": [
                     "read", "create", "approve", "upload", "manage_entity_access", "manage_project_access",
                     "mapping_create", "mapping_approve", "claim_create", "claim_cancel", "claim_post", "custody",
+                    "claim_review", "claim_sla_configure",
                     *(f"approve_{kind}" for kind in Record.Kind.values),
                 ],
                 "finance": ["configure", "read", "draft", "post", "close"],
@@ -99,7 +100,7 @@ class MarketingTests(TransactionTestCase):
             "member": member.pk, "enabled": enabled,
         }, args=[campaign]))
 
-    def campaign(self, code="winter", budget="100.00", approve=True):
+    def campaign(self, code="winter", budget="100.00", approve=True, claim_sla=True):
         self.grant_entity(self.entity, self.maker)
         self.grant_entity(self.entity, self.checker)
         result = self.okay(self.send(self.maker, "marketing-campaigns", {
@@ -109,6 +110,11 @@ class MarketingTests(TransactionTestCase):
         self.grant_project(result["id"], self.checker)
         if approve:
             self.okay(self.send(self.checker, "marketing-campaign-approve", {}, args=[result["id"]]))
+        if claim_sla:
+            self.okay(self.send(self.maker, "marketing-claim-sla-policy", {
+                "review_minutes": 60, "approval_minutes": 30, "work_start": "09:00", "work_end": "17:00",
+                "weekdays": [0, 1, 2, 3, 4], "escalation_role": self.checker.role_id,
+            }, args=[result["id"]]), 201)
         return result["id"]
 
     def mapping(self):
@@ -241,6 +247,7 @@ class MarketingTests(TransactionTestCase):
         self.mapping()
         evidence = self.upload(campaign, "claim")["id"]
         pk = self.draft(campaign, evidence)
+        self.okay(self.send(self.checker, "marketing-claim-review", {}, args=[pk]))
         barrier = Barrier(2)
 
         def execute(route, data):
@@ -262,6 +269,7 @@ class MarketingTests(TransactionTestCase):
         campaign = self.campaign()
         self.mapping()
         pk = self.draft(campaign, self.upload(campaign, "claim")["id"])
+        self.okay(self.send(self.checker, "marketing-claim-review", {}, args=[pk]))
         self.period.closed = True
         self.period.save(update_fields=["closed"])
         response = self.send(self.checker, "marketing-claim-post", {}, args=[pk])
@@ -277,6 +285,7 @@ class MarketingTests(TransactionTestCase):
         mapping = self.mapping()
         pk = self.draft(campaign, self.upload(campaign, "claim")["id"])
         self.assertEqual(self.send(self.maker, "marketing-claim-post", {}, args=[pk]).status_code, 403)
+        self.okay(self.send(self.checker, "marketing-claim-review", {}, args=[pk]))
         result = self.okay(self.send(self.checker, "marketing-claim-post", {}, args=[pk]))
         self.assertEqual(self.send(self.checker, "marketing-claim-post", {}, args=[pk]).data, result)
         claim = Claim.objects.select_related("open_item__intent").get(pk=pk)
@@ -410,3 +419,270 @@ class MarketingTests(TransactionTestCase):
         self.assertEqual(submit(3).status_code, 400)
         latest = Campaign.objects.get(pk=campaign).records.get(kind="scheme", revision=2)
         self.assertEqual(self.okay(submit(3, selected=latest.offer.scheme_id), 201)["total"], "24.00")
+
+    def test_agreement_prices_only_eligible_orders_and_snapshots_winning_revision(self):
+        from unittest.mock import patch
+
+        campaign = self.campaign()
+        customer = Customer.objects.create(tenant=self.tenant, code="ka", name="Key account")
+        territory = Territory.objects.create(tenant=self.tenant, code="north", name="North")
+        outlet = Outlet.objects.create(tenant=self.tenant, code="ka1", name="Outlet", customer=customer,
+                                       distributor=self.distributor, territory=territory)
+        other = Customer.objects.create(tenant=self.tenant, code="other", name="Other")
+        other_outlet = Outlet.objects.create(tenant=self.tenant, code="ka2", name="Other outlet", customer=other,
+                                             distributor=self.distributor, territory=territory)
+        product = Product.objects.create(
+            tenant=self.tenant, code="sku", name="Product",
+            category=Category.objects.create(tenant=self.tenant, code="category", name="Category"),
+            brand=Brand.objects.create(tenant=self.tenant, code="brand", name="Brand"),
+            unit=Unit.objects.create(tenant=self.tenant, code="ea", name="Each"),
+        )
+        price_list = PriceList.objects.create(
+            tenant=self.tenant, code="std", name="Standard", version=1, valid_from=self.today, valid_to=self.end,
+        )
+        PriceLine.objects.create(tenant=self.tenant, price_list=price_list, product=product, amount=10)
+        terms = {"code": "ka", "revision": 1, "customer": customer.pk, "terms": "SKU discount",
+                 "product": product.pk, "start": self.today + timedelta(days=1),
+                 "end": self.today + timedelta(days=2), "discount_percent": "15.00", "minimum_quantity": 2}
+        agreement = self.record(campaign, "agreement", terms, approve=False)
+        scheme = Scheme.objects.create(tenant=self.tenant, code="s", version=1, product=product, percent=10,
+                                       valid_from=self.today, valid_to=self.end)
+
+        def order(day, *, selected=scheme, customer_outlet=outlet, entity=self.entity, quantity=2):
+            line = {"product": product.pk, "quantity": quantity}
+            if selected:
+                line["scheme"] = selected.pk
+            with patch("sales.serializers.timezone.localdate", return_value=day):
+                return self.okay(self.send(self.maker, "orders-list", {
+                    "reference": uuid4(), "kind": "secondary", "entity": entity.pk,
+                    "distributor": self.distributor.pk, "outlet": customer_outlet.pk,
+                    "price_list": price_list.pk, "lines": [line],
+                }), 201)
+
+        self.assertEqual(order(terms["start"])["total"], "18.00")
+        self.okay(self.send(self.checker, "marketing-record-approve", {}, args=[agreement]))
+        self.assertEqual(order(self.today)["total"], "18.00")
+        priced = order(terms["start"])
+        self.assertEqual((priced["total"], priced["lines"][0]["agreement"]), ("17.00", agreement))
+        self.assertEqual(order(terms["end"], selected=None)["total"], "17.00")
+        self.assertEqual(order(terms["end"] + timedelta(days=1))["total"], "18.00")
+        self.assertEqual(order(terms["start"], quantity=1)["total"], "9.00")
+        self.assertEqual(order(terms["start"], customer_outlet=other_outlet)["total"], "18.00")
+        self.assertEqual(order(terms["start"], entity=self.other_entity)["total"], "18.00")
+        self.record(campaign, "agreement", {**terms, "revision": 2, "discount_percent": "5.00"})
+        self.assertEqual(order(terms["start"])["total"], "18.00")
+        original = self.okay(self.send(self.maker, "orders-detail", args=[priced["id"]]))
+        self.assertEqual((original["total"], original["lines"][0]["agreement"]), ("17.00", agreement))
+
+    def test_claim_sla_rollout_business_clock_breaches_and_posting(self):
+        from datetime import datetime, time
+        from unittest.mock import patch
+        from zoneinfo import ZoneInfo
+
+        campaign = self.campaign(claim_sla=False)
+        mapping = self.mapping()
+        evidence = self.upload(campaign, "claim")["id"]
+        self.assertEqual(self.send(self.maker, "marketing-claims", self.claim_payload(evidence), args=[campaign]).status_code, 400)
+        first = Claim.objects.create(
+            campaign_id=campaign, entity=self.entity, mapping_id=mapping, distributor=self.distributor,
+            reference=uuid4(), document="Legacy claim", amount=20, period=self.period, date=self.today,
+            due=self.today, evidence_id=evidence, maker=self.maker.user,
+        ).pk
+        other = self.member(self.tenant, "operator")
+        friday = self.today + timedelta(days=(4 - self.today.weekday()) % 7)
+        opened = datetime.combine(friday, time(16, 30), tzinfo=ZoneInfo("Asia/Karachi"))
+        policy = {"review_minutes": 60, "approval_minutes": 30, "work_start": "09:00", "work_end": "17:00",
+                  "weekdays": [0, 1, 2, 3, 4], "holidays": [], "escalation_role": self.checker.role_id}
+
+        def stages():
+            rows = self.okay(self.send(self.checker, "marketing-claims", args=[campaign]))
+            return next(row["sla"] for row in rows if row["id"] == first)
+
+        with patch("django.utils.timezone.now", return_value=opened):
+            self.okay(self.send(self.maker, "marketing-claim-sla-policy", policy, args=[campaign]), 201)
+            self.assertEqual(self.send(self.checker, "marketing-claim-post", {}, args=[first]).status_code, 400)
+            self.assertEqual(self.send(self.maker, "marketing-claim-review", {}, args=[first]).status_code, 403)
+            self.assertEqual(self.send(other, "marketing-claim-review", {}, args=[first]).status_code, 404)
+            review = stages()[0]
+            self.assertEqual(review["started_at"], opened)
+            self.assertEqual(review["due_at"], opened + timedelta(days=3, hours=-7))
+            self.okay(self.send(self.maker, "marketing-claim-sla-policy",
+                                {**policy, "approval_minutes": 120}, args=[campaign]), 201)
+
+        reviewed = opened + timedelta(days=3, hours=-6, minutes=-45)
+        with patch("django.utils.timezone.now", return_value=reviewed):
+            call_command("sweep_marketing_claim_sla", verbosity=0)
+            call_command("sweep_marketing_claim_sla", verbosity=0)
+            self.okay(self.send(self.checker, "marketing-claim-review", {}, args=[first]))
+            self.okay(self.send(self.checker, "marketing-claim-review", {}, args=[first]))
+            review, approval = stages()
+            self.assertEqual(review["status"], "breached")
+            self.assertEqual(review["escalated_at"], reviewed)
+            self.assertEqual(approval["due_at"], reviewed + timedelta(minutes=30))
+            self.assertEqual(review["policy_version"], approval["policy_version"])
+            second = self.draft(campaign, evidence, document="CLAIM-002", amount="20.00")
+            self.okay(self.send(self.checker, "marketing-claim-cancel", {"reason": "Withdrawn"}, args=[second]))
+            rows = self.okay(self.send(self.checker, "marketing-claims", args=[campaign]))
+            self.assertEqual(next(row["sla"] for row in rows if row["id"] == second)[0]["status"], "cancelled")
+            self.okay(self.send(self.checker, "marketing-claim-post", {}, args=[first]))
+            self.assertEqual(stages()[1]["status"], "met")
+
+    def test_roi_requires_verified_posted_ar_and_dispatch_cogs(self):
+        from fulfillment.models import Dispatch, DispatchAllocation, Pick
+        from inventory.models import Batch, StockMovement, WarehouseAssignment
+        from masterdata.models import Location, Warehouse
+        from sales.models import Line as SalesLine, Order
+        from warehouse.models import DeliveryLine, DeliveryShipment, Operation, Packing, ValuationSettings, ValuedMovement
+
+        campaign = self.campaign()
+        self.mapping()
+        self.record(campaign, "baseline", {"profit": "20.00", "method": "Approved comparable period"})
+        claim = self.draft(campaign, self.upload(campaign, "claim")["id"], amount="20.00")
+        self.okay(self.send(self.checker, "marketing-claim-review", {}, args=[claim]))
+        self.okay(self.send(self.checker, "marketing-claim-post", {}, args=[claim]))
+        customer = Customer.objects.create(tenant=self.tenant, code="bill-to", name="Customer")
+        territory = Territory.objects.create(tenant=self.tenant, code="region", name="Region")
+        outlet = Outlet.objects.create(tenant=self.tenant, code="outlet", name="Outlet", customer=customer,
+                                       distributor=self.distributor, territory=territory)
+        product = Product.objects.create(
+            tenant=self.tenant, code="sku", name="Product",
+            category=Category.objects.create(tenant=self.tenant, code="cat", name="Category"),
+            brand=Brand.objects.create(tenant=self.tenant, code="brand", name="Brand"),
+            unit=Unit.objects.create(tenant=self.tenant, code="ea", name="Each"),
+        )
+        prices = PriceList.objects.create(tenant=self.tenant, code="std", name="Standard", version=1,
+                                          valid_from=self.today, valid_to=self.end)
+        offer = self.record(campaign, "scheme", {
+            "code": "campaign", "revision": 1, "product": product.pk, "discount_percent": "10.00",
+            "start": self.today, "end": self.end,
+        })
+        scheme = Record.objects.get(pk=offer).offer.scheme
+        orders = []
+        for state in ("confirmed", "confirmed", "draft"):
+            order = Order.objects.create(
+                tenant=self.tenant, entity=self.entity, reference=uuid4(), kind="secondary", distributor=self.distributor,
+                outlet=outlet, price_list=prices, maker=self.maker.user, status=state, total=100,
+            )
+            SalesLine.objects.create(tenant=self.tenant, order=order, product=product, quantity=2,
+                                     unit_price=55, scheme=scheme, discount=10, total=100)
+            orders.append(order)
+        receivable = self.account("receivable", "asset")
+        sales = self.account("sales", "income")
+        ar = subledger.configure(self.checker.user, self.tenant, self.entity.pk, "AR",
+                                  customer.pk, receivable.pk, Decimal(1000))
+        invoice = subledger.draft(self.maker.user, self.tenant, ar.pk, self.period.pk, self.today, uuid4(),
+                                  sales.pk, Decimal(100), document_no="SALE-01", due=self.today)
+        invoice_id = OpenItem.objects.get(intent=invoice).pk
+        RolePermission.objects.create(tenant=self.tenant, role=self.checker.role, resource="finance",
+                                      action="verify_sales_link")
+        link = {"order": orders[0].pk, "invoice": invoice_id, "evidence": "Checked approved sales invoice"}
+
+        def report():
+            return self.okay(self.send(self.checker, "marketing-roi", args=[campaign]))
+
+        self.assertEqual(self.send(self.maker, "marketing-verify-sale", link, args=[campaign]).status_code, 403)
+        self.assertEqual(self.send(self.checker, "marketing-verify-sale", link, args=[campaign]).status_code, 400)
+        revenue_journal = finance.post(self.checker.user, self.tenant, invoice.pk)
+        self.assertEqual(report()["excluded"], [
+            {"order": orders[0].pk, "reason": "invoice_link_unverified"},
+            {"order": orders[1].pk, "reason": "invoice_link_unverified"},
+            {"order": orders[2].pk, "reason": "order_not_confirmed"},
+        ])
+        first = self.okay(self.send(self.checker, "marketing-verify-sale", link, args=[campaign]))
+        self.assertEqual(self.okay(self.send(self.checker, "marketing-verify-sale", link, args=[campaign])), first)
+        self.assertEqual(self.send(self.checker, "marketing-verify-sale",
+                                   {**link, "order": orders[1].pk}, args=[campaign]).status_code, 409)
+        self.assertEqual(report()["excluded"][0]["reason"], "dispatch_not_fully_posted")
+
+        warehouse = Warehouse.objects.create(tenant=self.tenant, code="main", name="Main")
+        WarehouseAssignment.objects.create(warehouse=warehouse, entity=self.entity)
+        location = Location.objects.create(tenant=self.tenant, warehouse=warehouse, code="bin", name="Bin")
+        batch = Batch.objects.create(entity=self.entity, product=product, code="lot")
+        pick = Pick.objects.create(tenant=self.tenant, order=orders[0], warehouse=warehouse,
+                                   reference=uuid4(), created_by=self.maker.user)
+        dispatch = Dispatch.objects.create(tenant=self.tenant, pick=pick, reference=uuid4(), posted_by=self.maker.user)
+        movement = StockMovement.objects.create(
+            tenant=self.tenant, entity=self.entity, reference=uuid4(), kind="issue",
+            batch=batch, source=location, quantity=2, posted_by=self.maker.user,
+        )
+        allocation = DispatchAllocation.objects.create(
+            dispatch=dispatch, order_line=orders[0].lines.get(), movement=movement,
+        )
+        self.assertEqual(report()["excluded"][0]["reason"], "dispatch_cogs_unposted")
+
+        inventory = self.account("inventory", "asset")
+        cost = self.account("cogs", "expense")
+        def operation(kind, **values):
+            return Operation.objects.create(tenant=self.tenant, entity=self.entity, reference=uuid4(),
+                                            kind=kind, actor=self.checker.user, payload={}, **values)
+        ValuationSettings.objects.create(operation=operation("valuation-config"), entity=self.entity,
+                                         accounts={"inventory": inventory.pk, "cogs": cost.pk}, price_tolerance=0)
+        charge = Intent.objects.create(
+            tenant=self.tenant, entity=self.entity, period=self.period, date=self.today, reference=uuid4(),
+            memo="Dispatch COGS", maker=self.maker.user,
+            lines=[{"account": cost.pk, "debit": "60", "credit": "0"},
+                   {"account": inventory.pk, "debit": "0", "credit": "60"}],
+        )
+        cogs_journal = finance.post(self.checker.user, self.tenant, charge.pk)
+        ValuedMovement.objects.create(operation=operation("value-movement"), movement=movement,
+                                      journal=cogs_journal, value_delta=-60)
+        metrics = report()
+        self.assertEqual([metrics[name] for name in ("revenue", "cogs", "actual_profit", "baseline_profit",
+                                                     "investment", "roi")],
+                         [Decimal(100), Decimal(60), Decimal(40), Decimal(20), Decimal(20), Decimal(100)])
+        self.assertEqual(metrics["included"][0]["invoice_journal"], revenue_journal.pk)
+        self.assertEqual(metrics["included"][0]["cogs_journals"], [cogs_journal.pk])
+        self.assertEqual(len(metrics["excluded"]), 2)
+        with self.assertRaises(DatabaseError), transaction.atomic():
+            from .models import VerifiedSale
+
+            VerifiedSale.objects.filter(pk=first["id"]).update(evidence="Altered")
+
+        packing = Packing.objects.create(operation=operation("pack"), pick=pick, lines=[])
+        shipment = DeliveryShipment.objects.create(operation=operation("ship"), packing=packing, dispatch=dispatch)
+        delivery = DeliveryLine.objects.create(shipment=shipment, allocation=allocation, proof=operation("pod"),
+                                               delivered=1, refused=1, returned=1)
+        restock = StockMovement.objects.create(
+            tenant=self.tenant, entity=self.entity, reference=uuid4(), kind="receipt",
+            batch=batch, destination=location, quantity=1, posted_by=self.maker.user,
+        )
+        operation("inspect-return", result={"delivery_line": delivery.pk, "movement": restock.pk})
+        self.assertEqual(report()["excluded"][0]["reason"], "invoice_does_not_match_net_sales")
+        self.okay(self.send(self.checker, "marketing-revoke-sale",
+                            {"order": orders[0].pk, "reason": "Invoice replaced after a refusal"}, args=[campaign]))
+        corrected = subledger.draft(
+            self.maker.user, self.tenant, ar.pk, self.period.pk, self.today, uuid4(),
+            sales.pk, Decimal(50), document_no="SALE-02", due=self.today,
+        )
+        corrected_journal = finance.post(self.checker.user, self.tenant, corrected.pk)
+        self.okay(self.send(self.checker, "marketing-verify-sale", {
+            **link, "invoice": OpenItem.objects.get(intent=corrected).pk, "evidence": "Verified net invoice",
+        }, args=[campaign]))
+        self.assertEqual(report()["excluded"][0]["reason"], "return_cogs_unposted")
+        return_intent = Intent.objects.create(
+            tenant=self.tenant, entity=self.entity, period=self.period, date=self.today, reference=uuid4(),
+            memo="Restock COGS", maker=self.maker.user,
+            lines=[{"account": cost.pk, "debit": "0", "credit": "30"},
+                   {"account": inventory.pk, "debit": "30", "credit": "0"}],
+        )
+        return_journal = finance.post(self.checker.user, self.tenant, return_intent.pk)
+        ValuedMovement.objects.create(operation=operation("value-movement"), movement=restock,
+                                      journal=return_journal, value_delta=30)
+        metrics = report()
+        self.assertEqual((metrics["revenue"], metrics["cogs"], metrics["actual_profit"], metrics["roi"]),
+                         (Decimal(50), Decimal(30), Decimal(20), Decimal(0)))
+        self.assertEqual(metrics["included"][0]["invoice_journal"], corrected_journal.pk)
+        self.assertEqual(metrics["included"][0]["cogs_journals"], [cogs_journal.pk, return_journal.pk])
+
+        reversal = Intent.objects.create(
+            tenant=self.tenant, entity=self.entity, period=self.period, date=self.today, reference=uuid4(),
+            reversal_of=cogs_journal, memo="Reverse dispatch valuation", maker=self.maker.user,
+            lines=[{"account": cost.pk, "debit": "0", "credit": "60"},
+                   {"account": inventory.pk, "debit": "60", "credit": "0"}],
+        )
+        finance.post(self.checker.user, self.tenant, reversal.pk)
+        self.assertEqual(report()["excluded"][0]["reason"], "dispatch_cogs_unposted")
+        self.assertIsNone(report()["roi"])
+        self.okay(self.send(self.checker, "marketing-revoke-sale",
+                            {"order": orders[0].pk, "reason": "Correcting source linkage"}, args=[campaign]))
+        self.assertEqual(report()["excluded"][0]["reason"], "invoice_link_unverified")

@@ -7,7 +7,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from . import claims, serializers as inputs, services
+from . import claims, sales_roi, serializers as inputs, services
 from .metrics import ratio, store_metrics
 from .models import ClaimMapping, POSAsset, Record, Upload
 from .scope import accessible_campaigns, campaign_for, entity_access, require, set_entity_access, set_project_access
@@ -107,6 +107,12 @@ class Ageing(APIView):
     def get(self, request, pk):
         day = validate(inputs.AgeingInput, request.query_params).get("day", timezone.localdate())
         return Response(claims.ageing(request.user, request.tenant, pk, day))
+
+
+class ROI(APIView):
+    def get(self, request, pk):
+        through = validate(inputs.ROIInput, request.query_params).get("through", timezone.localdate())
+        return Response(sales_roi.report(request.user, request.tenant, pk, through))
 
 
 class Metrics(APIView):

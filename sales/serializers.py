@@ -77,7 +77,7 @@ class LineOutput(serializers.ModelSerializer):
 
     class Meta:
         model = Line
-        fields = ["product", "product_name", "quantity", "unit_price", "scheme", "discount", "total"]
+        fields = ["product", "product_name", "quantity", "unit_price", "scheme", "agreement", "discount", "total"]
 
 
 class OrderOutput(serializers.ModelSerializer):
@@ -105,6 +105,8 @@ class OrderInput(ScopedSerializer):
         validators = []
 
     def validate(self, attrs):
+        from marketing.pricing import eligible_agreement, eligible_offer
+
         outlet = attrs.get("outlet")
         if (attrs["kind"] == "secondary") != (outlet is not None):
             raise serializers.ValidationError("Secondary requires outlet; primary forbids outlet")
@@ -137,8 +139,6 @@ class OrderInput(ScopedSerializer):
 
             scheme = None
             if "scheme" in row:
-                from marketing.pricing import eligible_offer
-
                 scheme = Scheme.objects.select_related("marketing_offer__record__campaign").filter(
                     tenant=tenant,
                     pk=row["scheme"],
@@ -153,16 +153,24 @@ class OrderInput(ScopedSerializer):
                     raise serializers.ValidationError("Invalid or ineligible scheme for SKU")
 
             gross = price.amount * row["quantity"]
-            discount = Decimal("0.00")
-            if scheme is not None:
-                discount = (gross * scheme.percent / 100).quantize(
-                    Decimal("0.01"), rounding=ROUND_HALF_UP
+            agreement = None
+            percent = scheme.percent if scheme is not None else Decimal("0.00")
+            if outlet is not None:
+                candidate = eligible_agreement(
+                    entity=attrs["entity"], customer=outlet.customer_id, product=product_id,
+                    quantity=row["quantity"], day=today,
                 )
+                if candidate is not None and Decimal(candidate.payload["discount_percent"]) > percent:
+                    agreement = candidate
+                    percent = Decimal(candidate.payload["discount_percent"])
+                    scheme = None
+            discount = (gross * percent / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             priced.append({
                 "product_id": product_id,
                 "quantity": row["quantity"],
                 "unit_price": price.amount,
                 "scheme": scheme,
+                "agreement": agreement,
                 "discount": discount,
                 "total": gross - discount,
             })

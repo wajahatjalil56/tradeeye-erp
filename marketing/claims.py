@@ -2,7 +2,7 @@ from decimal import Decimal
 from uuid import NAMESPACE_URL, uuid5
 
 from django.db import IntegrityError, transaction
-from django.db.models import Sum
+from django.db.models import Prefetch, Sum
 from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import get_object_or_404
@@ -14,7 +14,8 @@ from finance.services import require as require_finance
 from inventory.services import ReferenceConflict
 from masterdata.models import Distributor, Supplier
 
-from .models import Claim, ClaimMapping, Upload
+from . import claim_sla
+from .models import Claim, ClaimMapping, ClaimSLATimer, Upload
 from .scope import campaign_for, require, require_entity
 from .services import active_master, independent, verified_upload
 
@@ -105,6 +106,7 @@ def draft_claim(user, tenant, pk, reference, distributor, document, amount, peri
             )
     except IntegrityError as exc:
         raise ReferenceConflict("This active claim document or reference is already in use.") from exc
+    claim_sla.on_submit(result)
     audit(user, tenant, "marketing.claim.draft", result)
     return result
 
@@ -132,6 +134,7 @@ def cancel_claim(user, tenant, pk, reason):
     claim.cancelled_by = user
     claim.cancellation_reason = reason
     claim.save(update_fields=["cancelled_at", "cancelled_by", "cancellation_reason"])
+    claim_sla.on_cancel(claim, claim.cancelled_at)
     audit(user, tenant, "marketing.claim.cancel", claim)
     return claim
 
@@ -146,6 +149,7 @@ def post_claim(user, tenant, pk):
         raise ValidationError("Cancelled claims cannot be posted.")
     if claim.open_item_id:
         return post(user, tenant, claim.open_item.intent_id, marketing_claim_id=claim.pk)
+    timer = claim_sla.approval_timer(claim)
     mapping = claim.mapping
     validate_mapping(tenant, claim.entity_id, claim.distributor_id, mapping.expense_id, mapping.party_id)
     reference = uuid5(NAMESPACE_URL, f"tradeeye:marketing:claim:{tenant.pk}:{claim.pk}:{claim.reference}")
@@ -160,6 +164,7 @@ def post_claim(user, tenant, pk):
             journal = post(user, tenant, intent.pk, marketing_claim_id=claim.pk)
     except IntegrityError as exc:
         raise ReferenceConflict("The AP document or Finance reference already exists.") from exc
+    claim_sla.finish_timer(timer, journal.posted_at, user)
     audit(user, tenant, "marketing.claim.post", claim)
     return journal
 
@@ -182,10 +187,15 @@ def ageing(user, tenant, pk, day):
 def list_for(user, tenant, pk):
     require(user, tenant, "read")
     campaign = campaign_for(user, tenant, pk)
-    rows = campaign.claims.select_related("open_item__intent__journal").order_by("pk")
+    timers = ClaimSLATimer.objects.select_related("policy").order_by("pk")
+    rows = campaign.claims.select_related("open_item__intent__journal").prefetch_related(
+        Prefetch("sla_timers", queryset=timers),
+    ).order_by("pk")
+    now = timezone.now()
     return [{
         "id": row.pk, "reference": row.reference, "document": row.document, "amount": str(row.amount),
         "distributor": row.distributor_id, "evidence": row.evidence_id, "due": row.due,
         "status": "cancelled" if row.cancelled_at else "posted" if row.open_item_id else "reserved",
+        "sla": [claim_sla.describe(timer, now) for timer in row.sla_timers.all()],
         "ap_item": row.open_item_id, "journal": row.open_item.intent.journal.pk if row.open_item_id else None,
     } for row in rows]

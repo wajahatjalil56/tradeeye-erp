@@ -104,6 +104,7 @@ class Line(models.Model):
     quantity = models.PositiveIntegerField()
     unit_price = models.DecimalField(max_digits=14, decimal_places=2)
     scheme = models.ForeignKey(Scheme, null=True, on_delete=models.PROTECT)
+    agreement = models.ForeignKey("marketing.Record", null=True, on_delete=models.PROTECT)
     discount = models.DecimalField(max_digits=22, decimal_places=2)
     total = models.DecimalField(max_digits=22, decimal_places=2)
 

@@ -178,3 +178,69 @@ class CustodyEvent(models.Model):
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["asset", "reference"], name="mkt_custody_ref")]
+
+class ClaimSLAPolicy(models.Model):
+    campaign = models.ForeignKey(Campaign, on_delete=models.PROTECT, related_name="claim_sla_policies")
+    version = models.PositiveIntegerField()
+    review_minutes = models.PositiveIntegerField()
+    approval_minutes = models.PositiveIntegerField()
+    work_start = models.TimeField()
+    work_end = models.TimeField()
+    weekdays = models.JSONField()
+    holidays = models.JSONField(default=list)
+    escalation_role = models.ForeignKey("identity.Role", on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["campaign", "version"], name="mkt_claim_sla_version"),
+            models.CheckConstraint(
+                condition=Q(work_end__gt=F("work_start"), review_minutes__gt=0, approval_minutes__gt=0),
+                name="mkt_claim_sla_policy_valid",
+            ),
+        ]
+
+
+class ClaimSLATimer(models.Model):
+    class Stage(models.TextChoices):
+        REVIEW = "review", "Review"
+        APPROVAL = "approval", "Approval"
+
+    claim = models.ForeignKey(Claim, on_delete=models.PROTECT, related_name="sla_timers")
+    policy = models.ForeignKey(ClaimSLAPolicy, on_delete=models.PROTECT)
+    stage = models.CharField(max_length=8, choices=Stage.choices)
+    started_at = models.DateTimeField()
+    due_at = models.DateTimeField()
+    completed_at = models.DateTimeField(null=True)
+    completed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True)
+    cancelled_at = models.DateTimeField(null=True)
+    escalated_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["claim", "stage"], name="mkt_claim_sla_stage"),
+            models.CheckConstraint(condition=Q(due_at__gt=F("started_at")), name="mkt_claim_sla_deadline"),
+        ]
+        indexes = [models.Index(fields=["due_at"], condition=Q(
+            completed_at__isnull=True, cancelled_at__isnull=True, escalated_at__isnull=True,
+        ), name="mkt_claim_sla_overdue")]
+
+class VerifiedSale(models.Model):
+    order = models.ForeignKey("sales.Order", on_delete=models.PROTECT, related_name="marketing_invoice_links")
+    invoice = models.ForeignKey("finance.OpenItem", on_delete=models.PROTECT)
+    verifier = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="+")
+    evidence = models.CharField(max_length=500)
+    verified_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True)
+    revoked_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.PROTECT, related_name="+")
+    revocation_reason = models.CharField(max_length=500, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["order"], condition=Q(revoked_at__isnull=True), name="mkt_verified_order"),
+            models.UniqueConstraint(fields=["invoice"], condition=Q(revoked_at__isnull=True), name="mkt_verified_invoice"),
+            models.CheckConstraint(
+                condition=Q(revoked_at__isnull=True, revoked_by__isnull=True, revocation_reason="")
+                | (Q(revoked_at__isnull=False, revoked_by__isnull=False) & ~Q(revocation_reason="")),
+                name="mkt_verified_sale_revocation",
+            ),
+        ]

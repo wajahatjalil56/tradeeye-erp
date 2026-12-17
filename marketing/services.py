@@ -134,14 +134,15 @@ def validate_record(campaign, kind, attrs):
     if "customer" in attrs:
         active_master(Customer, campaign.tenant, attrs["customer"])
     outlet = active_master(Outlet, campaign.tenant, attrs["outlet"]) if "outlet" in attrs else None
-    if kind == Record.Kind.SCHEME:
+    if kind in {Record.Kind.AGREEMENT, Record.Kind.SCHEME}:
         active_master(Product, campaign.tenant, attrs["product"])
+        if not campaign.start <= attrs["start"] <= attrs["end"] <= campaign.end:
+            raise ValidationError("Commercial terms dates must be within the campaign.")
+    if kind == Record.Kind.SCHEME:
         if "distributor" in attrs:
             active_master(Distributor, campaign.tenant, attrs["distributor"])
             if outlet and outlet.distributor_id != attrs["distributor"]:
                 raise ValidationError("The outlet must belong to the eligible distributor.")
-        if not campaign.start <= attrs["start"] <= attrs["end"] <= campaign.end:
-            raise ValidationError("Scheme dates must be within the campaign.")
     if kind == Record.Kind.POSM and not parent.record_set.filter(
         kind=Record.Kind.PRINT_MILESTONE, payload__stage="completed", approved__isnull=False,
     ).exists():
@@ -170,6 +171,11 @@ def create_record(user, tenant, pk, key, kind, payload):
             raise ValidationError("Use the next revision number in this series.")
         if latest is not None and latest.approved is None:
             raise ValidationError("Approve the previous revision before creating the next one.")
+        if latest is not None and kind == Record.Kind.AGREEMENT and (
+            latest.payload["customer"] != attrs["customer"]
+            or latest.payload.get("product", attrs["product"]) != attrs["product"]
+        ):
+            raise ValidationError("An agreement revision must keep the same customer and SKU.")
     result = campaign.records.create(
         key=key, kind=kind, payload=canonical, series=series, revision=revision, parent=parent, upload=upload, maker=user,
     )
